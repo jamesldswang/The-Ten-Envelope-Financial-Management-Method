@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>smoke</title>
+<!-- 本機冒煙測試：用 http 伺服器開這頁，結果寫在 #out（會清掉這個網址的 localStorage） -->
+<iframe id="f" src="../index.html?smoke" style="width:420px;height:800px"></iframe>
+<pre id="out">running</pre>
+<script>
+const out = document.getElementById('out');
+const f = document.getElementById('f');
+let first = true;
+f.onload = async () => {
+  if (!first) return; first = false;
+  f.contentWindow.localStorage.clear();
+  f.contentWindow.location.reload();
+  await new Promise(r => f.addEventListener('load', r, { once: true }));
+  run(f.contentWindow, f.contentWindow.document);
+};
+function run(w, d) {
+  const log = [];
+  const ok = (cond, msg) => log.push((cond ? 'PASS ' : 'FAIL ') + msg);
+  const bud = () => JSON.parse(w.localStorage.getItem('envelope-budget'));
+  const set = (id, v) => { const el = d.querySelector(id); el.value = v; el.dispatchEvent(new w.Event('input', { bubbles: true })); };
+  const pad = n => String(n).padStart(2, '0'), now = new Date(), ym = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+  try {
+    ok(!d.getElementById('pageSetup').hidden, '沒設定收入時先開「分配」頁');
+    ok(d.querySelectorAll('#bEnvs .env').length === 10, '10 個信封');
+    ok(/還沒設定收入/.test(d.getElementById('bSum').textContent), '摘要提示先設定');
+    d.getElementById('bSuggest').click();
+    ok(/先填/.test(d.getElementById('toastMsg').textContent), '沒收入按建議比例 → 提示');
+    set('#bIncome', '50000');
+    d.getElementById('bSuggest').click();
+    const amts = [...d.querySelectorAll('[data-amt]')].map(i => +i.value);
+    ok(amts.join(',') === '10000,4000,3500,12500,2500,2500,2500,2500,2500,7500', '依建議比例分配 ' + amts.join(','));
+    ok(/剛好分完/.test(d.getElementById('bAllocMsg').textContent), '分配提示 ' + d.getElementById('bAllocMsg').textContent);
+    set('#bIncome', '33333'); d.getElementById('bSuggest').click();
+    const a2 = [...d.querySelectorAll('[data-amt]')].map(i => +i.value);
+    ok(a2.reduce((a, b) => a + b, 0) === 33333 && a2.slice(0, 9).every(v => v % 100 === 0), '零頭放儲蓄 ' + a2.join(','));
+    set('#bIncome', '50000'); d.getElementById('bSuggest').click();
+    set('[data-amt=e1]', '20000');
+    ok(/超出收入/.test(d.getElementById('bAllocMsg').textContent), '超出收入提示');
+    set('[data-amt=e1]', '10000');
+    set('[data-name=e1]', '吃飯');
+    d.getElementById('bSaveSetup').click();
+    ok(bud().income === 50000 && bud().envelopes[0].name === '吃飯' && bud().envelopes[0].amount === 10000, '儲存分配');
+    ok(d.querySelector('#bEnv option').textContent === '吃飯', '下拉選單換新名稱');
+    ok(/本月還能花 \$42,500/.test(d.getElementById('headSum').textContent), '標題 ' + d.getElementById('headSum').textContent);
+
+    d.querySelector('nav button[data-page=pageBudget]').click();
+    ok(!d.getElementById('pageBudget').hidden, '切到記帳頁');
+    ok(/剩 \$10,000/.test(d.querySelector('[data-env=e1]').innerText), '吃飯信封剩 10,000');
+    ok(d.getElementById('bDate').value.slice(0, 7) === ym, '日期預設本月');
+    d.getElementById('bEnv').value = 'e2';
+    set('#bAmt', '3000');
+    ok(/還剩 \$4,000/.test(d.getElementById('bWarn').textContent), '即時提示 ' + d.getElementById('bWarn').textContent);
+    set('#bAmt', '4500');
+    ok(/超支 \$500/.test(d.getElementById('bWarn').textContent), '提示會超支');
+    set('#bNote', '加油');
+    d.getElementById('bAdd').click();
+    ok(bud().tx.length === 1 && bud().tx[0].amount === 4500 && bud().tx[0].note === '加油', '記一筆');
+    ok(/超支 \$500/.test(d.getElementById('toastMsg').textContent), '超支提示 ' + d.getElementById('toastMsg').textContent);
+    ok(d.querySelector('[data-env=e2] .bar').classList.contains('over'), '交通信封紅色');
+    ok(/1 個信封超支/.test(d.getElementById('headSum').textContent), '標題顯示超支');
+    ok(Object.keys(bud().months).includes(ym), '記帳時鎖定當月預算');
+    d.getElementById('toastUndo').click();
+    ok(bud().tx.length === 0, '記帳可復原');
+    set('#bAmt', ''); d.getElementById('bAdd').click();
+    ok(bud().tx.length === 0 && /請輸入金額/.test(d.getElementById('toastMsg').textContent), '沒金額不記');
+
+    d.getElementById('bEnv').value = 'e10'; set('#bAmt', '7500'); d.getElementById('bAdd').click();
+    ok(/已存 \$7,500 \/ \$7,500/.test(d.querySelector('[data-env=e10]').innerText), '儲蓄信封顯示已存');
+    d.querySelector('[data-env=e10]').click();
+    ok(d.querySelectorAll('[data-env=e10] .txs li').length === 1, '點信封展開明細');
+    d.querySelector('[data-env=e10] [data-del]').click();
+    ok(bud().tx.length === 0, '刪除明細');
+    d.getElementById('toastUndo').click();
+    ok(bud().tx.length === 1, '刪除可復原');
+
+    d.getElementById('bPrev').click();
+    ok(/已過/.test(d.getElementById('bMonth').textContent) && d.getElementById('bDate').value.slice(0, 7) < ym, '上個月 ' + d.getElementById('bDate').value);
+    d.getElementById('bEnv').value = 'e1'; set('#bAmt', '12000'); d.getElementById('bAdd').click();
+    d.getElementById('bNext').click();
+    const rv = d.getElementById('bReview');
+    ok(!rv.hidden && /吃飯<\/b> 超支 \$2,000/.test(rv.innerHTML) && /沒有記帳/.test(rv.innerHTML), '上月檢討: ' + rv.innerText.replace(/\n/g, ' | '));
+    ok(/剩 \$10,000/.test(d.querySelector('[data-env=e1]').innerText), '上月超支不影響本月');
+
+    // 過去月份的預算不被改
+    d.querySelector('nav button[data-page=pageSetup]').click();
+    set('[data-amt=e1]', '12000'); d.getElementById('bSaveSetup').click();
+    d.getElementById('bPrev').click();
+    ok(/超支 \$2,000/.test(d.querySelector('[data-env=e1]').innerText), '上個月仍是舊預算');
+    d.getElementById('bNext').click();
+    ok(/剩 \$12,000/.test(d.querySelector('[data-env=e1]').innerText), '本月用新預算');
+
+    // 清空與復原
+    w.confirm = () => true;
+    d.getElementById('wipeBtn').click();
+    ok(bud().tx.length === 0 && bud().income === 0, '清空全部');
+    d.getElementById('toastUndo').click();
+    ok(bud().tx.length === 2 && bud().income === 50000, '清空可復原');
+  } catch (e) { log.push('FAIL 例外 ' + e.stack); }
+  out.textContent = log.join('\n') + '\n' + (log.some(l => l.startsWith('FAIL')) ? 'SMOKE FAILED' : 'SMOKE OK');
+  out.id = 'done';
+}
+</script>

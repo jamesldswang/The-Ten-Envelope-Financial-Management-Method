@@ -1,0 +1,320 @@
+// 信封理財 — 十個信封理財法
+(function () {
+  'use strict';
+  const VERSION = '0.1.0';
+  const KEY = 'envelope-budget';
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pad = n => String(n).padStart(2, '0');
+  const fmt = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const today = () => fmt(new Date());
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const money = n => '$' + Math.round(n).toLocaleString('zh-TW');
+  const thisYm = () => today().slice(0, 7);
+  const shiftYm = (ym, n) => { const [y, m] = ym.split('-').map(Number); return fmt(new Date(y, m - 1 + n, 1)).slice(0, 7); };
+  const ymLabel = ym => `${+ym.slice(0, 4)} 年 ${+ym.slice(5)} 月`;
+  const lastDay = ym => { const [y, m] = ym.split('-').map(Number); return fmt(new Date(y, m, 0)); };
+
+  // 十個信封：[預設名稱, 建議比例 %, 說明]；第 10 個是儲蓄（記的是「存入」，不算花費）
+  const ENVS = [
+    ['食物', 20, '買菜、外食、咖啡飲料'], ['交通', 8, '通勤、油資、停車'], ['水電帳單', 7, '電費、水費、瓦斯、網路'],
+    ['居住', 25, '房租或房貸'], ['娛樂社交', 5, '聚餐、電影、休閒'], ['治裝日用', 5, '衣物、保養、日用品'],
+    ['教育進修', 5, '課程、書籍、子女教育'], ['醫療保險', 5, '看診、藥品、保費'], ['雜支稅金', 5, '紅包、突發開銷、稅費'],
+    ['儲蓄', 15, '每月固定存下的緊急預備金'],
+  ];
+  const ENV_IDS = ENVS.map((_, i) => 'e' + (i + 1));
+  const SAVE_ENV = 'e10';
+
+  // ---------- 資料 ----------
+  // { income, envelopes: [{ id, name, amount }], months: { 'YYYY-MM': { income, alloc: { e1: 金額 } } }, tx: [{ id, date, env, amount, note }] }
+  function normBudget(b) {
+    b = b && typeof b === 'object' ? b : {};
+    const old = Array.isArray(b.envelopes) ? b.envelopes : [];
+    return {
+      income: +b.income || 0,
+      envelopes: ENV_IDS.map((id, i) => { const o = old.find(e => e.id === id) || {}; return { id, name: o.name || ENVS[i][0], amount: +o.amount || 0 }; }),
+      months: b.months && typeof b.months === 'object' ? b.months : {},
+      tx: Array.isArray(b.tx) ? b.tx : [],
+    };
+  }
+  let data;
+  try { data = normBudget(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { data = normBudget(null); }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { toast('儲存失敗：' + e.message); }
+    renderAll();
+  }
+  const envName = id => (data.envelopes.find(e => e.id === id) || {}).name || id;
+
+  // ---------- 提示 / 復原 ----------
+  let toastTimer, undoFn = null;
+  function toast(msg, undo) {
+    $('#toastMsg').textContent = msg;
+    undoFn = undo || null;
+    $('#toastUndo').hidden = !undo;
+    $('#toast').classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $('#toast').classList.remove('show'); undoFn = null; }, undo ? 5000 : 2500);
+  }
+  $('#toastUndo').addEventListener('click', () => { if (undoFn) undoFn(); undoFn = null; $('#toast').classList.remove('show'); });
+  function withUndo(msg, fn) {
+    const before = JSON.stringify(data);
+    fn();
+    save();
+    toast(msg, () => { data = JSON.parse(before); setupDirty = false; save(); toast('已復原'); });
+  }
+
+  // ---------- 頁面切換 ----------
+  document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+  function showPage(id) {
+    document.querySelectorAll('main > section').forEach(s => { s.hidden = s.id !== id; });
+    document.querySelectorAll('nav button').forEach(b => {
+      if (b.dataset.page === id) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    window.scrollTo(0, 0);
+  }
+
+  // ---------- 月份與統計 ----------
+  let viewYm = thisYm(), openEnv = null, setupDirty = false;
+
+  // 某月的預算：有快照用快照，沒有就用目前的設定
+  function monthPlan(ym) {
+    const s = data.months[ym];
+    if (s) return s;
+    return { income: data.income, alloc: Object.fromEntries(data.envelopes.map(e => [e.id, e.amount])) };
+  }
+  function pinMonth(ym) { if (!data.months[ym]) data.months[ym] = JSON.parse(JSON.stringify(monthPlan(ym))); }
+  function monthStats(ym) {
+    const plan = monthPlan(ym), tx = data.tx.filter(t => t.date.slice(0, 7) === ym);
+    const spent = Object.fromEntries(ENV_IDS.map(id => [id, 0]));
+    tx.forEach(t => { if (t.env in spent) spent[t.env] += t.amount; });
+    return { plan, tx, spent };
+  }
+  // 這個月已經過了多少（0~1），用來畫進度線、判斷花太快
+  function monthElapsed(ym) {
+    const cur = thisYm();
+    if (ym < cur) return 1;
+    if (ym > cur) return 0;
+    return new Date().getDate() / +lastDay(ym).slice(8);
+  }
+  function envState(id, budget, spent, elapsed) {
+    if (id === SAVE_ENV) return 'save';
+    if (spent > budget) return 'over';
+    if (budget > 0 && (spent >= budget * 0.9 || (elapsed < 1 && spent / budget > elapsed + 0.15))) return 'warn';
+    return '';
+  }
+  const spendIds = ENV_IDS.filter(id => id !== SAVE_ENV);
+
+  // ---------- 畫面 ----------
+  function renderHead() {
+    const { plan, spent } = monthStats(thisYm());
+    const bud = spendIds.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = spendIds.reduce((s, id) => s + spent[id], 0);
+    const overs = spendIds.filter(id => spent[id] > (plan.alloc[id] || 0)).length;
+    $('#headSum').innerHTML = bud ? `本月還能花 <b class="${used > bud ? 'over' : ''}">${money(bud - used)}</b>` + (overs ? `<br><b class="over">${overs} 個信封超支</b>` : '') : '';
+  }
+
+  function renderBudget() {
+    const ym = viewYm, { plan, spent } = monthStats(ym), el = monthElapsed(ym);
+    $('#bMonth').textContent = ymLabel(ym) + (ym === thisYm() ? '' : ym < thisYm() ? '（已過）' : '（未來）');
+    const alloc = ENV_IDS.reduce((s, id) => s + (plan.alloc[id] || 0), 0);
+    const used = spendIds.reduce((s, id) => s + spent[id], 0);
+    const budgetSpend = spendIds.reduce((s, id) => s + (plan.alloc[id] || 0), 0);
+    $('#bSum').innerHTML = plan.income || alloc
+      ? `<span>收入 <b>${money(plan.income)}</b></span><span>花費 <b>${money(used)}</b> / ${money(budgetSpend)}</span><span>已存 <b>${money(spent[SAVE_ENV])}</b></span>` +
+        (plan.income > alloc ? `<span>未分配 <b>${money(plan.income - alloc)}</b></span>` : '')
+      : '<span>還沒設定收入，先到「分配」把收入分進 10 個信封</span>';
+
+    $('#bEnvs').innerHTML = '<h2>信封</h2>' + data.envelopes.map((e, i) => {
+      const bud = plan.alloc[e.id] || 0, sp = spent[e.id], st = envState(e.id, bud, sp, el);
+      const pct = bud > 0 ? Math.min(100, sp / bud * 100) : (sp > 0 ? 100 : 0);
+      let right;
+      if (e.id === SAVE_ENV) right = `已存 ${money(sp)} / ${money(bud)}`;
+      else if (sp > bud) right = `超支 ${money(sp - bud)}`;
+      else right = `剩 ${money(bud - sp)} / ${money(bud)}`;
+      const txs = openEnv === e.id ? monthStats(ym).tx.filter(t => t.env === e.id).sort((a, b) => b.date.localeCompare(a.date)) : null;
+      return `<div class="env" data-env="${e.id}">
+        <div class="top"><span class="grow"><b>${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(ENVS[i][2])}</span></span>
+          <span class="money ${st}">${right}</span></div>
+        <div class="bar ${st}"><i style="width:${pct}%"></i>${el > 0 && el < 1 && e.id !== SAVE_ENV && bud > 0 ? `<b style="left:${el * 100}%" title="本月已過 ${Math.round(el * 100)}%"></b>` : ''}</div>
+        ${txs ? `<ul class="txs">${txs.length ? txs.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '')}</span><span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('') : '<li class="muted">這個月還沒有紀錄</li>'}</ul>` : ''}
+      </div>`;
+    }).join('');
+
+    renderReview();
+    renderWarn();
+  }
+
+  // 月底檢討：看已過的月份就檢討那個月；看本月時檢討上個月
+  function renderReview() {
+    const ym = viewYm < thisYm() ? viewYm : shiftYm(viewYm, -1);
+    const { plan, tx, spent } = monthStats(ym);
+    const box = $('#bReview');
+    if (!tx.length) { box.hidden = true; return; }
+    const lines = [], idle = [];
+    let over = 0;
+    for (const e of data.envelopes) {
+      const bud = plan.alloc[e.id] || 0, sp = spent[e.id];
+      if (e.id === SAVE_ENV) {
+        if (bud > 0) lines.push(sp >= bud ? `✅ <b>${esc(e.name)}</b> 達標，存了 ${money(sp)}` : `⚠️ <b>${esc(e.name)}</b> 存了 ${money(sp)}，差 ${money(bud - sp)} 達標`);
+        continue;
+      }
+      if (!sp) { if (bud > 0) idle.push(esc(e.name)); continue; }
+      if (sp > bud) { over++; lines.push(`🔺 <b>${esc(e.name)}</b> 超支 ${money(sp - bud)}（預算 ${money(bud)}）→ 下月調高，或從剩比較多的信封移過來`); }
+      else if (bud > 0 && bud - sp >= bud * 0.3) lines.push(`🔻 <b>${esc(e.name)}</b> 剩 ${money(bud - sp)}（只用了 ${Math.round(sp / bud * 100)}%）→ 下月可調低，多的放進儲蓄`);
+    }
+    if (idle.length) lines.push(`⚪ 沒有記帳：${idle.join('、')}（沒用到就可以調低，或記得補記）`);
+    if (!over) lines.unshift('👍 沒有信封超支');
+    box.hidden = false;
+    box.innerHTML = `<h2>${ymLabel(ym)} 檢討</h2><ul style="padding-left:18px;margin:0;line-height:1.7">${lines.map(l => `<li>${l}</li>`).join('')}</ul>
+      <p class="muted" style="margin-bottom:0">到「分配」調整金額，從這個月起生效。</p>`;
+  }
+
+  // 記帳區：選信封、打金額時即時提示還剩多少
+  function renderWarn() {
+    const id = $('#bEnv').value, date = $('#bDate').value || today(), ym = date.slice(0, 7);
+    if (!id) return;
+    const { plan, spent } = monthStats(ym), bud = plan.alloc[id] || 0, sp = spent[id];
+    const amt = parseFloat($('#bAmt').value) || 0, name = envName(id), w = $('#bWarn');
+    w.className = 'grow muted';
+    if (id === SAVE_ENV) { w.textContent = `${name}已存 ${money(sp)} / 目標 ${money(bud)}`; return; }
+    if (sp + amt > bud) { w.className = 'grow warnline'; w.textContent = sp > bud ? `${name}已經超支 ${money(sp - bud)}，這個月先停手` : `記完會超支 ${money(sp + amt - bud)}，信封空了就先停`; }
+    else w.textContent = `${name}這個月還剩 ${money(bud - sp)}` + (amt ? `，記完剩 ${money(bud - sp - amt)}` : '');
+  }
+
+  function renderAll() {
+    [...$('#bEnv').options].forEach(o => { o.textContent = envName(o.value); });
+    renderHead();
+    renderBudget();
+    if (!setupDirty) renderSetup();
+  }
+
+  // ---------- 記帳 ----------
+  $('#bEnv').innerHTML = ENV_IDS.map(id => `<option value="${id}"></option>`).join('');
+  function resetDate() { $('#bDate').value = viewYm === thisYm() ? today() : viewYm < thisYm() ? lastDay(viewYm) : viewYm + '-01'; }
+  function goMonth(n) { viewYm = shiftYm(viewYm, n); openEnv = null; setupDirty = false; resetDate(); renderAll(); }
+  ['#bEnv', '#bAmt', '#bDate'].forEach(s => $(s).addEventListener('input', renderWarn));
+  $('#bPrev').addEventListener('click', () => goMonth(-1));
+  $('#bNext').addEventListener('click', () => goMonth(1));
+  $('#bAdd').addEventListener('click', () => {
+    const id = $('#bEnv').value, amt = parseFloat($('#bAmt').value), date = $('#bDate').value || today();
+    if (!(amt > 0)) { toast('請輸入金額'); $('#bAmt').focus(); return; }
+    const ym = date.slice(0, 7), name = envName(id);
+    const { plan, spent } = monthStats(ym), after = spent[id] + amt, bud = plan.alloc[id] || 0;
+    const msg = `${name} 記了 ${money(amt)}` + (id !== SAVE_ENV && after > bud ? `，超支 ${money(after - bud)}，這個月先停手` : '');
+    withUndo(msg, () => {
+      pinMonth(ym);
+      data.tx.push({ id: uid(), date, env: id, amount: amt, note: $('#bNote').value.trim() });
+    });
+    $('#bAmt').value = ''; $('#bNote').value = '';
+    renderWarn();
+  });
+  $('#bEnvs').addEventListener('click', e => {
+    const del = e.target.closest('[data-del]');
+    if (del) {
+      const t = data.tx.find(x => x.id === del.dataset.del);
+      if (t) withUndo(`已刪除 ${envName(t.env)} ${money(t.amount)}`, () => { data.tx = data.tx.filter(x => x !== t); });
+      return;
+    }
+    const row = e.target.closest('.env');
+    if (!row) return;
+    openEnv = openEnv === row.dataset.env ? null : row.dataset.env;
+    $('#bEnv').value = row.dataset.env;
+    renderBudget();
+  });
+
+  // ---------- 分配 ----------
+  function renderSetup() {
+    const plan = monthPlan(viewYm);
+    $('#setupTitle').textContent = `收入與信封分配（${ymLabel(viewYm)}起）`;
+    $('#bIncome').value = plan.income || '';
+    $('#bSetupTable').innerHTML = '<tr><th>信封</th><th class="num">金額</th><th class="num">比例</th></tr>' +
+      data.envelopes.map(e => `<tr><td><input data-name="${e.id}" value="${esc(e.name)}" aria-label="信封名稱"></td>
+        <td><input data-amt="${e.id}" type="number" inputmode="numeric" min="0" step="any" value="${plan.alloc[e.id] || ''}" aria-label="${esc(e.name)} 金額" style="text-align:right"></td>
+        <td class="num" data-pct="${e.id}"></td></tr>`).join('');
+    updateAllocMsg();
+  }
+  function setupValues() {
+    const income = parseFloat($('#bIncome').value) || 0;
+    const alloc = Object.fromEntries(ENV_IDS.map(id => [id, parseFloat($(`[data-amt="${id}"]`).value) || 0]));
+    return { income, alloc };
+  }
+  function updateAllocMsg() {
+    const { income, alloc } = setupValues(), total = Object.values(alloc).reduce((a, b) => a + b, 0);
+    ENV_IDS.forEach(id => { $(`[data-pct="${id}"]`).textContent = income ? Math.round(alloc[id] / income * 100) + '%' : ''; });
+    const m = $('#bAllocMsg');
+    m.className = 'muted';
+    if (!income) m.textContent = `已分配 ${money(total)}`;
+    else if (total > income) { m.className = 'warnline'; m.textContent = `分配 ${money(total)}，超出收入 ${money(total - income)}`; }
+    else if (total < income) m.textContent = `已分配 ${money(total)}，還有 ${money(income - total)} 沒分配`;
+    else m.textContent = `剛好分完 ${money(total)} 👍`;
+  }
+  $('#pageSetup').addEventListener('input', () => { setupDirty = true; updateAllocMsg(); });
+  $('#bSuggest').addEventListener('click', () => {
+    const income = parseFloat($('#bIncome').value) || 0;
+    if (!income) { toast('先填每月可用收入'); $('#bIncome').focus(); return; }
+    let rest = income;
+    ENV_IDS.forEach((id, i) => {
+      // 取整到百元，零頭全部放進儲蓄
+      const v = id === SAVE_ENV ? rest : Math.floor(income * ENVS[i][1] / 100 / 100) * 100;
+      rest -= v;
+      $(`[data-amt="${id}"]`).value = v;
+    });
+    setupDirty = true;
+    updateAllocMsg();
+  });
+  $('#bSaveSetup').addEventListener('click', () => {
+    const { income, alloc } = setupValues();
+    setupDirty = false;
+    withUndo('已儲存信封分配', () => {
+      data.income = income;
+      data.envelopes.forEach(e => { e.name = $(`[data-name="${e.id}"]`).value.trim() || e.name; e.amount = alloc[e.id]; });
+      // 套用到正在看的月份，以及之後已建立的月份；之前的月份保留原本預算
+      data.months[viewYm] = { income, alloc };
+      Object.keys(data.months).forEach(k => { if (k > viewYm) data.months[k] = { income, alloc: { ...alloc } }; });
+    });
+  });
+
+  // ---------- 設定：備份 ----------
+  $('#version').textContent = '信封理財 v' + VERSION;
+  $('#headVer').textContent = 'v' + VERSION;
+  $('#exportBtn').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify({ app: 'envelope-budget', version: VERSION, exportedAt: new Date().toISOString(), ...data }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `信封理財-${today()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $('#importBtn').addEventListener('click', () => $('#importFile').click());
+  $('#importFile').addEventListener('change', async e => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const d = JSON.parse(await f.text());
+      if (!Array.isArray(d.envelopes) || !Array.isArray(d.tx)) throw new Error('不是信封理財的備份檔');
+      if (!confirm(`匯入 ${d.tx.length} 筆紀錄？目前的資料會被取代。`)) return;
+      setupDirty = false;
+      withUndo('已匯入', () => { data = normBudget(d); });
+    } catch (err) { toast('匯入失敗：' + err.message); }
+  });
+  $('#wipeBtn').addEventListener('click', () => {
+    if (!confirm(`清空全部 ${data.tx.length} 筆紀錄和信封設定？`)) return;
+    setupDirty = false;
+    withUndo('已清空', () => { data = normBudget(null); });
+  });
+
+  // ---------- 啟動 ----------
+  if ('serviceWorker' in navigator && !/[?&]smoke/.test(location.search)) {
+    // 新版 service worker 接手時自動重新載入一次（第一次安裝不重載）
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) renderAll(); });
+  resetDate();
+  renderAll();
+  // 還沒設定收入 → 先到「分配」
+  if (!data.income && !data.tx.length) showPage('pageSetup');
+  if (location.hash === '#setup') showPage('pageSetup');
+})();

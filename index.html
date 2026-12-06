@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>信封理財</title>
+<meta name="description" content="十個信封理財法：把每月收入分進 10 個信封，專款專用、花完就停">
+<meta name="theme-color" content="#0f766e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+:root {
+  --bg: #f4f7f6; --card: #ffffff; --text: #16202a; --muted: #5b6875; --line: #e1e8e6;
+  --accent: #0f766e; --accent-ink: #ffffff; --accent-soft: #d5f0ec;
+  --ok: #0f766e; --save: #4338ca;
+  --danger: #b42318; --danger-soft: #fde4e1; --warn: #a15c07; --warn-soft: #fdf0d5;
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.05);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0e1517; --card: #172124; --text: #e6edf3; --muted: #93a1af; --line: #29373a;
+    --accent: #2dd4bf; --accent-ink: #042f2b; --accent-soft: #113a36;
+    --ok: #2dd4bf; --save: #a5b4fc;
+    --danger: #f87171; --danger-soft: #45201f; --warn: #fbbf24; --warn-soft: #3d3014;
+    --shadow: none; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
+body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+header { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 12px 16px 8px;
+  display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+header h1 { font-size: 18px; margin: 0; flex: 1; }
+header h1 #headVer { font-size: 12px; font-weight: normal; color: var(--muted); }
+header .sum { font-size: 14px; color: var(--muted); text-align: right; }
+header .sum b { color: var(--text); }
+header .sum b.over { color: var(--danger); }
+main { max-width: 760px; margin: 0 auto; padding: 16px; }
+section[hidden] { display: none; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); margin-bottom: 16px; }
+.card h2 { font-size: 16px; margin: 0 0 8px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.grow { flex: 1; min-width: 0; }
+input, select, button { font: inherit; color: inherit; }
+input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 8px 14px; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.danger { color: var(--danger); }
+.muted { color: var(--muted); font-size: 14px; }
+.warnline { color: var(--danger); font-size: 14px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 6px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.bsum { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: center; margin-top: 10px; font-size: 14px; color: var(--muted); }
+.bsum b { color: var(--text); font-variant-numeric: tabular-nums; }
+.env { padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.env:last-child { border-bottom: none; }
+.env .top { display: flex; gap: 8px; align-items: baseline; }
+.env .money { font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.env .money.over { color: var(--danger); font-weight: 700; }
+.env .money.warn { color: var(--warn); font-weight: 600; }
+.bar { position: relative; height: 8px; background: var(--line); border-radius: 4px; margin-top: 6px; }
+.bar > i { display: block; height: 100%; max-width: 100%; border-radius: 4px; background: var(--ok); }
+.bar.warn > i { background: var(--warn); }
+.bar.over > i { background: var(--danger); }
+.bar.save > i { background: var(--save); }
+.bar > b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--muted); border-radius: 1px; }
+.txs { margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.txs li { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+.txs li button { padding: 2px 8px; font-size: 12px; }
+#bSetupTable input { width: 100%; padding: 6px 8px; }
+#bSetupTable td { padding: 4px; }
+nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; display: flex; background: var(--card);
+  border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+nav button { flex: 1; border: none; border-radius: 0; background: none; padding: 12px 0; color: var(--muted); font-size: 14px; }
+nav button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+.toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--bg);
+  padding: 8px 16px; border-radius: 999px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20;
+  display: flex; gap: 12px; align-items: center; max-width: calc(100vw - 32px); }
+.toast.show { opacity: 1; pointer-events: auto; }
+.toast button { background: none; border: none; color: var(--accent-soft); font-weight: 700; padding: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>信封理財 <span id="headVer"></span></h1>
+  <div class="sum" id="headSum"></div>
+</header>
+
+<main>
+  <!-- 記帳 -->
+  <section id="pageBudget">
+    <div class="card">
+      <div class="row">
+        <button id="bPrev" aria-label="上個月">‹</button>
+        <h2 class="grow" id="bMonth" style="text-align:center;margin:0"></h2>
+        <button id="bNext" aria-label="下個月">›</button>
+      </div>
+      <div id="bSum" class="bsum"></div>
+    </div>
+    <div class="card">
+      <h2>記一筆</h2>
+      <div class="row">
+        <select id="bEnv" class="grow" aria-label="信封"></select>
+        <input id="bAmt" type="number" inputmode="numeric" min="0" step="any" placeholder="金額" style="width:110px">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="bNote" class="grow" placeholder="備註（可不填）">
+        <input id="bDate" type="date" aria-label="日期" style="width:140px">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span id="bWarn" class="grow muted"></span>
+        <button class="primary" id="bAdd">記帳</button>
+      </div>
+    </div>
+    <div class="card" id="bEnvs"></div>
+    <div class="card" id="bReview" hidden></div>
+  </section>
+
+  <!-- 分配 -->
+  <section id="pageSetup" hidden>
+    <div class="card">
+      <h2 id="setupTitle">收入與信封分配</h2>
+      <p class="muted" style="margin-top:0">發薪日先把收入分進 10 個信封，每個信封專款專用、花完就停。名稱和金額都能改，改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
+      <div class="row" style="margin-bottom:10px">
+        <label for="bIncome" class="grow">每月可用收入</label>
+        <input id="bIncome" type="number" inputmode="numeric" min="0" step="any" style="width:140px">
+      </div>
+      <table id="bSetupTable"></table>
+      <p id="bAllocMsg" class="muted"></p>
+      <div class="row">
+        <button id="bSuggest">依建議比例分配</button>
+        <span class="grow"></span>
+        <button class="primary" id="bSaveSetup">儲存</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>怎麼用</h2>
+      <ol class="muted" style="padding-left:20px;margin:0">
+        <li>盤點收入與分錢：發薪日算好每月可用金額，按比例分進 10 個信封。</li>
+        <li>專款專用、空了就停：花哪一類就記在哪個信封；某個信封見底，就暫停那一類消費，不跨信封亂挪。</li>
+        <li>月底檢討微調：看哪些信封常超支、哪些有剩，下個月再調整金額。</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- 設定 -->
+  <section id="pageSet" hidden>
+    <div class="card">
+      <h2>資料</h2>
+      <div class="row">
+        <button id="exportBtn">匯出備份</button>
+        <button id="importBtn">匯入備份</button>
+        <input type="file" id="importFile" accept="application/json,.json" hidden>
+        <span class="grow"></span>
+        <button class="danger" id="wipeBtn">清空全部</button>
+      </div>
+      <p class="muted">資料只存在這支手機的瀏覽器裡，換手機或清除瀏覽器資料前請先匯出。</p>
+    </div>
+    <p class="muted" style="text-align:center" id="version"></p>
+  </section>
+</main>
+
+<nav>
+  <button data-page="pageBudget" aria-current="page">記帳</button>
+  <button data-page="pageSetup">分配</button>
+  <button data-page="pageSet">設定</button>
+</nav>
+
+<div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>復原</button></div>
+
+<script src="app.js"></script>
+</body>
+</html>
