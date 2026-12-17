@@ -19,7 +19,6 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
-from openpyxl.worksheet.formula import ArrayFormula
 
 FILENAME = '信封理財記帳.xlsx'
 FONT = '微軟正黑體'
@@ -45,7 +44,7 @@ DEFAULT_ITEMS = [
     '書、課程、學費、補習、文具、講座',
     '看診、掛號、診所、醫院、藥、保費、保險、牙醫、健檢、眼鏡',
     '紅包、禮金、禮物、稅、罰單、捐款、奉獻、什一、手續費',
-    '存款、定存、儲蓄、存錢',
+    '存款、定存、儲蓄、存錢、投資、定期定額、ETF、基金、股票、債券、退休金',
 ]
 ITEM_ROWS = 500  # 品項對照表預留列數（設定 E5:F504）
 ITEMS = f"'設定'!$E$5:$E${4 + ITEM_ROWS}"
@@ -163,12 +162,13 @@ def year_sheet(wb, year, example):
         style(ws[f'{col}3'], HEAD, True, 'FFFFFF', align='center')
     for r in range(4, last + 1):
         # 信封：自己指定 → 品項完全相同 → 品項包含對照表的字（下面的優先）→ 未分類
-        m = f'ISNUMBER(SEARCH({ITEMS},B{r}))*({ITEMS}<>"")*ROW({ITEMS})'  # 符合的關鍵字所在列，取最下面的
-        ws[f'D{r}'] = ArrayFormula(
-            f'D{r}',
-            f'=IF(E{r}<>"",E{r},IF(B{r}="",IF(C{r}="","","{UNCLASSIFIED}"),'
-            f'IFERROR(VLOOKUP(B{r},{ITEM_TABLE},2,FALSE),'
-            f'IF(MAX({m})=0,"{UNCLASSIFIED}",INDEX({ITEM_ENVS},MAX({m})-4)))))')
+        # 只用一般公式（不用陣列公式、IFERROR），OpenOffice、Google 試算表、Excel 都能算：
+        # SUMPRODUCT 讓裡面的 SEARCH 逐列比對，MAX 取符合的關鍵字中最下面那列的列號
+        pos = f'SUMPRODUCT(MAX(ISNUMBER(SEARCH({ITEMS},B{r}))*({ITEMS}<>"")*ROW({ITEMS})))'
+        exact = f'MATCH(B{r},{ITEMS},0)'
+        ws[f'D{r}'] = (f'=IF(E{r}<>"",E{r},IF(B{r}="",IF(C{r}="","","{UNCLASSIFIED}"),'
+                       f'IF(ISNUMBER({exact}),INDEX({ITEM_ENVS},{exact}),'
+                       f'IF({pos}=0,"{UNCLASSIFIED}",INDEX({ITEM_ENVS},{pos}-4)))))')
         if r < 4 + 300:  # 預先上色前 300 列，之後的列一樣能填
             style(ws[f'A{r}'], INPUT, fmt='yyyy/m/d')
             style(ws[f'B{r}'], INPUT)
@@ -293,7 +293,7 @@ def year_sheet(wb, year, example):
     ws.conditional_formatting.add(f'{first}39:{S}47', CellIsRule(operator='lessThan', formula=['0'], **red))
     ws.conditional_formatting.add(f'{first}49:{S}49', CellIsRule(operator='lessThan', formula=['0'], **red))
 
-    for col, w in {'A': 11, 'B': 18, 'C': 9, 'D': 11, 'E': 11, 'F': 3, 'G': 24}.items():
+    for col, w in {'A': 13, 'B': 22, 'C': 10, 'D': 11, 'E': 11, 'F': 3, 'G': 24}.items():
         ws.column_dimensions[col].width = w
     for col in months + [S]:
         ws.column_dimensions[col].width = 10

@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.4.1';
+  const VERSION = '0.5.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,7 +36,7 @@
     e7: '書、課程、學費、補習、文具、講座',
     e8: '看診、掛號、診所、醫院、藥、保費、保險、牙醫、健檢、眼鏡',
     e9: '紅包、禮金、禮物、稅、罰單、捐款、奉獻、什一、手續費',
-    e10: '存款、定存、儲蓄、存錢',
+    e10: '存款、定存、儲蓄、存錢、投資、定期定額、ETF、基金、股票、債券、退休金',
   };
   const BUILTIN_ITEMS = Object.entries(DEFAULT_ITEMS).flatMap(([id, s]) => s.split('、').map(k => [k, id]));
 
@@ -66,9 +66,11 @@
   }
   let data;
   try { data = normBudget(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { data = normBudget(null); }
+  let xlHandle = null, xlTimer, xlState = '', xlFailed = false; // 連結的 Excel 檔（見「設定：Excel 報表」）
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { toast('儲存失敗：' + e.message); }
     renderAll();
+    scheduleExcel();
   }
   const envName = id => (data.envelopes.find(e => e.id === id) || {}).name || id;
 
@@ -150,7 +152,8 @@
     const { plan, spent } = monthStats(thisYm());
     const bud = spendIds.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = spendIds.reduce((s, id) => s + spent[id], 0);
     const overs = spendIds.filter(id => spent[id] > (plan.alloc[id] || 0)).length;
-    $('#headSum').innerHTML = bud ? `本月還能花 <b class="${used > bud ? 'over' : ''}">${money(bud - used)}</b>` + (overs ? `<br><b class="over">${overs} 個信封超支</b>` : '') : '';
+    $('#headSum').innerHTML = (bud ? `本月還能花 <b class="${used > bud ? 'over' : ''}">${money(bud - used)}</b>` + (overs ? `<br><b class="over">${overs} 個信封超支</b>` : '') : '') +
+      (xlHandle && xlFailed ? `<br><button class="linkish" id="xlWarn">⚠ Excel 未更新</button>` : '');
   }
 
   function renderBudget() {
@@ -446,6 +449,149 @@
     withUndo('已清空', () => { data = normBudget(null); });
   });
 
+  // ---------- 設定：Excel 報表（電腦 Chrome／Edge） ----------
+  // 連結一個 .xlsx 檔後，每次資料變動就把整份報表重寫進去（App 是唯一記帳的地方，Excel 只拿來看）
+  const fsSupported = typeof window.showSaveFilePicker === 'function' && typeof window.makeXlsx === 'function';
+  const idb = (mode, fn) => new Promise((res, rej) => {
+    const open = indexedDB.open('envelope-budget-fs', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('kv');
+    open.onerror = () => rej(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('kv', mode), req = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => { open.result.close(); res(req && req.result); };
+      tx.onerror = tx.onabort = () => { open.result.close(); rej(tx.error); };
+    };
+  });
+  const SMOKE = /[?&]smoke/.test(location.search);
+  const saveHandle = h => SMOKE ? Promise.resolve() : idb('readwrite', s => h ? s.put(h, 'excel') : s.delete('excel')).catch(() => {});
+
+  function buildReport() {
+    const S = window.XLSX_STYLE, cur = thisYm(), stamp = new Date().toLocaleString('zh-TW', { hour12: false });
+    const years = new Set([cur.slice(0, 4)]);
+    data.tx.forEach(t => years.add(t.date.slice(0, 4)));
+    Object.keys(data.months).forEach(k => years.add(k.slice(0, 4)));
+    const LABEL = 6, M0 = 7, TOTAL = 19; // F 欄標題、G~R 是 1~12 月、S 全年
+    return [...years].sort().map(y => {
+      const cells = [], put = (r, c, v, s) => cells.push([r, c, v, s]);
+      put(1, 1, `${y} 年 信封理財`, S.title);
+      put(1, 3, `App 自動產生的報表（更新：${stamp}）。每次記帳都會整份重寫，請在 App 記帳，不要在這裡改。`, S.note);
+
+      // 左邊：記帳明細
+      ['日期', '品項', '信封', '金額'].forEach((t, i) => put(3, 1 + i, t, S.head));
+      data.tx.filter(t => t.date.startsWith(y)).sort((a, b) => a.date.localeCompare(b.date)).forEach((t, i) => {
+        const [yy, mm, dd] = t.date.split('-').map(Number);
+        put(4 + i, 1, new Date(yy, mm - 1, dd), S.date);
+        put(4 + i, 2, t.note || '', S.text);
+        put(4 + i, 3, envName(t.env), S.text);
+        put(4 + i, 4, t.amount, S.money);
+      });
+
+      // 右邊：月份總表（只填已經開始用的月份）
+      const months = Array.from({ length: 12 }, (_, i) => {
+        const ym = `${y}-${pad(i + 1)}`;
+        const used = ym <= cur && (data.months[ym] || ym === cur || data.tx.some(t => t.date.startsWith(ym)));
+        return used ? monthStats(ym) : null;
+      });
+      const header = (r, title) => {
+        put(r, LABEL, title, S.head);
+        for (let i = 0; i < 12; i++) put(r, M0 + i, `${i + 1}月`, S.head);
+        put(r, TOTAL, '全年', S.head);
+      };
+      const line = (r, label, valueOf, sub, redIfNeg) => {
+        put(r, LABEL, label, sub ? S.subLabel : S.text);
+        let total = 0;
+        months.forEach((m, i) => {
+          const v = m ? valueOf(m) : null;
+          if (v !== null) total += v;
+          put(r, M0 + i, v, sub ? S.subMoney : redIfNeg && v < 0 ? S.overMoney : S.money);
+        });
+        put(r, TOTAL, total, redIfNeg && total < 0 ? S.overMoney : S.subMoney);
+      };
+      let r = 3;
+      header(r++, '收入');
+      const incomeNames = [];
+      months.forEach(m => m && (m.plan.incomes || []).forEach(x => { const n = x.name || '收入'; if (!incomeNames.includes(n)) incomeNames.push(n); }));
+      incomeNames.forEach(n => line(r++, n, m => (m.plan.incomes || []).filter(x => (x.name || '收入') === n).reduce((s, x) => s + x.amount, 0)));
+      line(r++, '收入合計', m => m.plan.income || 0, true);
+      r++;
+      header(r++, '預算');
+      data.envelopes.forEach(e => line(r++, e.name, m => m.plan.alloc[e.id] || 0));
+      line(r++, '可花預算（不含儲蓄）', m => spendIds.reduce((s, id) => s + (m.plan.alloc[id] || 0), 0), true);
+      r++;
+      header(r++, '花費（儲蓄＝已存）');
+      data.envelopes.forEach(e => line(r++, e.name, m => m.spent[e.id]));
+      line(r++, '花費合計（不含儲蓄）', m => spendIds.reduce((s, id) => s + m.spent[id], 0), true);
+      r++;
+      header(r++, '剩餘（紅色＝超支）');
+      data.envelopes.forEach(e => e.id === SAVE_ENV
+        ? line(r++, e.name + '（還差）', m => (m.plan.alloc[e.id] || 0) - m.spent[e.id])
+        : line(r++, e.name, m => (m.plan.alloc[e.id] || 0) - m.spent[e.id], false, true));
+      line(r++, '本月還能花', m => spendIds.reduce((s, id) => s + (m.plan.alloc[id] || 0) - m.spent[id], 0), true);
+      put(r, LABEL, '儲蓄那一列：預算是目標，花費是已存，剩餘是還差多少（0 或負數＝達標）。', S.note);
+
+      return { name: y, freezeRows: 3, cols: [11, 18, 11, 10, 3, 22, ...Array(12).fill(10), 11], cells };
+    });
+  }
+
+  async function writeExcel(interactive) {
+    if (!xlHandle) return;
+    try {
+      let perm = xlHandle.queryPermission ? await xlHandle.queryPermission({ mode: 'readwrite' }) : 'granted';
+      if (perm !== 'granted' && xlHandle.requestPermission) perm = await xlHandle.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') throw new Error('還沒允許編輯這個檔案，請按「立即更新」並選「允許」');
+      const w = await xlHandle.createWritable();
+      await w.write(window.makeXlsx(buildReport()));
+      await w.close();
+      xlFailed = false;
+      xlState = `上次寫入：${new Date().toLocaleTimeString('zh-TW', { hour12: false })}`;
+      if (interactive) toast('已更新 Excel：' + xlHandle.name);
+    } catch (e) {
+      const locked = e && (e.name === 'NoModificationAllowedError' || e.name === 'InvalidStateError' || /lock|in use|使用中/i.test(e.message));
+      xlState = locked || !e.message ? '寫不進去：檔案可能正被 OpenOffice／Excel 開著，關掉後按「立即更新」或下次記帳會自動補寫'
+        : e.name === 'SecurityError' || e.name === 'NotAllowedError' ? '還沒允許編輯這個檔案，請按「立即更新」並選「允許」'
+        : '寫入失敗：' + e.message;
+      // 自動寫入失敗不跳提示（會蓋掉「復原」），改在標題列顯示「Excel 未更新」
+      if (interactive) toast('Excel ' + xlState);
+      xlFailed = true;
+    }
+    renderExcel();
+    renderHead();
+  }
+  function scheduleExcel() {
+    if (!xlHandle) return;
+    clearTimeout(xlTimer);
+    xlTimer = setTimeout(() => writeExcel(false), 600);
+  }
+  function renderExcel() {
+    $('#xlCard').hidden = false;
+    $('#xlUnsupported').hidden = fsSupported;
+    $('#xlControls').hidden = !fsSupported;
+    if (!fsSupported) return;
+    $('#xlLink').textContent = xlHandle ? '換一個檔案' : '連結 Excel 檔';
+    $('#xlNow').hidden = $('#xlUnlink').hidden = !xlHandle;
+    const st = $('#xlStatus');
+    st.className = xlFailed ? 'warnline' : 'muted';
+    st.textContent = xlHandle ? `已連結：${xlHandle.name}${xlState ? '。' + xlState : ''}` : '還沒連結。';
+  }
+  $('#xlLink').addEventListener('click', async () => {
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: '信封理財-App報表.xlsx', types: [{ description: 'Excel 活頁簿', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }] });
+      xlHandle = h; xlState = ''; xlFailed = false;
+      await saveHandle(h);
+      await writeExcel(true);
+    } catch (e) { if (e.name !== 'AbortError') toast('連結失敗：' + e.message); }
+  });
+  $('#xlNow').addEventListener('click', () => writeExcel(true));
+  // 標題列的「Excel 未更新」：按了就再寫一次
+  $('#headSum').addEventListener('click', e => { if (e.target.closest('#xlWarn')) writeExcel(true); });
+  $('#xlUnlink').addEventListener('click', async () => {
+    xlHandle = null; xlState = ''; xlFailed = false;
+    await saveHandle(null);
+    renderExcel();
+    toast('已取消連結（檔案還在，只是不再自動更新）');
+  });
+  if (fsSupported && !SMOKE) idb('readonly', s => s.get('excel')).then(h => { if (h) { xlHandle = h; renderExcel(); } }).catch(() => {});
+
   // ---------- 啟動 ----------
   if ('serviceWorker' in navigator && !/[?&]smoke/.test(location.search)) {
     // 新版 service worker 接手時自動重新載入一次（第一次安裝不重載）
@@ -457,6 +603,7 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkNewDay(); renderAll(); } });
   resetDate();
   renderAll();
+  renderExcel();
   // 還沒設定收入 → 先到「分配」
   if (!data.income && !data.tx.length) showPage('pageSetup');
   if (location.hash === '#setup') showPage('pageSetup');
