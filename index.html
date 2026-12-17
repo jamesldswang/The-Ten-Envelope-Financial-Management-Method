@@ -78,6 +78,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .txs { margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
 .txs li { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
 .txs li button { padding: 2px 8px; font-size: 12px; }
+.txs .chip-env { font-size: 12px; color: var(--muted); background: var(--accent-soft); border-radius: 999px; padding: 0 8px; white-space: nowrap; }
+details.adv > summary { cursor: pointer; font-weight: 700; color: var(--muted); }
+details.adv[open] > summary { margin-bottom: 10px; color: var(--accent); }
 .items { margin: 6px 0; font-size: 14px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .items > b { margin-right: 4px; }
 .chip { display: inline-flex; align-items: center; gap: 2px; background: var(--accent-soft); border-radius: 999px; padding: 2px 4px 2px 10px; }
@@ -132,6 +135,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
       </div>
     </div>
     <div class="card" id="bEnvs"></div>
+    <div class="card" id="bTxs"></div>
     <div class="card" id="bReview" hidden></div>
   </section>
 
@@ -188,8 +192,8 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
       <p class="muted" style="margin-top:0">記帳時打的品項會記住歸在哪個信封，下次自動選好。歸錯了就在記帳時改信封，或按 ✕ 忘記它。</p>
       <div id="itemList"></div>
     </div>
-    <div class="card">
-      <h2>資料</h2>
+    <details class="card adv">
+      <summary>進階：備份與匯入</summary>
       <div class="row">
         <button id="saveBtn">儲存備份到…</button>
         <button id="exportBtn">下載備份</button>
@@ -199,20 +203,8 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
         <span class="grow"></span>
         <button class="danger" id="wipeBtn">清空全部</button>
       </div>
-      <p class="muted">資料只存在這支手機的瀏覽器裡，換手機或清除瀏覽器資料前請先備份。<br>「儲存備份到…」可以選要存去哪裡：手機會跳出分享選單（例如存到 Google 雲端硬碟、傳 LINE 給自己），電腦會跳出另存新檔；「下載備份」直接存到「下載」資料夾。<br>手機和電腦的資料是分開的：在一邊「儲存備份到…」雲端硬碟，另一邊按「<b>合併匯入</b>」選那個檔，兩邊的記帳紀錄會合在一起（同一筆不會重複，任一邊刪掉的會刪掉），分配設定用比較新儲存的那邊。「取代匯入」會把這裡的資料整個換成備份的。</p>
-    </div>
-    <div class="card" id="xlCard" hidden>
-      <h2>Excel 報表（電腦）</h2>
-      <p class="muted" style="margin-top:0">連結一個 Excel 檔（可以放在雲端硬碟同步資料夾），之後每次記帳、刪除、改分配，都會自動把整份報表寫進去：一年一個工作表，有記帳明細和每月的收入、預算、花費、剩餘。<br>Excel 只拿來看：檔案每次都會整份重寫，在 Excel 裡改的東西會被蓋掉。</p>
-      <div class="row" id="xlControls">
-        <button id="xlLink">連結 Excel 檔</button>
-        <button id="xlNow" hidden>立即更新</button>
-        <span class="grow"></span>
-        <button class="danger" id="xlUnlink" hidden>取消連結</button>
-      </div>
-      <p id="xlStatus" class="muted"></p>
-      <p id="xlUnsupported" class="muted" hidden>這個瀏覽器不能自動寫入檔案。請用電腦的 Chrome 或 Edge 開啟；手機請用上面的「儲存備份到…」。</p>
-    </div>
+      <p class="muted">已連 Google 試算表的話，資料都在試算表裡，平常用不到這裡。沒連的話，資料只存在這台的瀏覽器裡，換手機或清除瀏覽器資料前請先備份。<br>「儲存備份到…」可以選要存去哪裡：手機會跳出分享選單（例如存到 Google 雲端硬碟、傳 LINE 給自己），電腦會跳出另存新檔；「下載備份」直接存到「下載」資料夾。<br>手機和電腦的資料是分開的：在一邊「儲存備份到…」雲端硬碟，另一邊按「<b>合併匯入</b>」選那個檔，兩邊的記帳紀錄會合在一起（同一筆不會重複，任一邊刪掉的會刪掉），分配設定用比較新儲存的那邊。「取代匯入」會把這裡的資料整個換成備份的。</p>
+    </details>
     <p class="muted" style="text-align:center" id="version"></p>
   </section>
 </main>
@@ -225,7 +217,6 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
 
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>復原</button></div>
 
-<script src="xlsx.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

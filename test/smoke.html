@@ -4,7 +4,6 @@
 <!-- 本機冒煙測試：用 http 伺服器開這頁，結果寫在 #out（會清掉這個網址的 localStorage） -->
 <iframe id="f" src="../index.html?smoke" style="width:420px;height:800px"></iframe>
 <pre id="out">running</pre>
-<pre id="xlsx" style="display:none"></pre>
 <script>
 const out = document.getElementById('out');
 const f = document.getElementById('f');
@@ -145,38 +144,16 @@ async function run(w, d) {
     await new Promise(r => setTimeout(r, 50));
     ok(written === '', '取消另存不會存');
 
-    // Excel 報表：連結檔案、資料變動自動寫入、檔案被鎖住時提示
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    let xlBlobs = [], xlLocked = false;
-    w.showSaveFilePicker = async o => ({
-      name: o.suggestedName, queryPermission: async () => 'granted',
-      createWritable: async () => { if (xlLocked) throw new DOMException('locked', 'NoModificationAllowedError'); let b; return { write: async x => { b = x; }, close: async () => { xlBlobs.push(b); } }; },
-    });
-    ok(!d.getElementById('xlCard').hidden && !d.getElementById('xlControls').hidden, '電腦版顯示 Excel 報表');
-    d.getElementById('xlLink').click();
-    await sleep(100);
-    ok(xlBlobs.length === 1 && /已連結：信封理財-App報表\.xlsx/.test(d.getElementById('xlStatus').textContent), '連結後立即寫入 ' + d.getElementById('xlStatus').textContent);
-    const head = new Uint8Array(await xlBlobs[0].slice(0, 2).arrayBuffer());
-    ok(head[0] === 0x50 && head[1] === 0x4b, '寫入的是 xlsx（zip）');
-    d.getElementById('bEnv').value = 'e3'; set('#bNote', '電費'); set('#bAmt', '1234'); d.getElementById('bAdd').click();
-    await sleep(900);
-    ok(xlBlobs.length === 2, '記帳後自動寫入 Excel');
-    xlLocked = true;
-    d.querySelector('[data-env=e3]').click(); d.querySelector('[data-env=e3] [data-del]').click();
-    await sleep(900);
-    ok(/寫不進去/.test(d.getElementById('xlStatus').textContent) && xlBlobs.length === 2, '檔案被鎖住時提示 ' + d.getElementById('xlStatus').textContent);
-    ok(/Excel 未更新/.test(d.getElementById('headSum').textContent), '標題列顯示 Excel 未更新');
-    ok(!d.getElementById('toastUndo').hidden, '寫入失敗不會蓋掉「復原」');
-    d.getElementById('toastUndo').click(); // 復原刪除，留著這筆給報表檢查
-    ok(bud().tx.some(t => t.note === '電費'), '刪除仍可復原');
-    await sleep(900);
-    xlLocked = false;
-    d.getElementById('xlWarn').click();
-    await sleep(100);
-    ok(/上次寫入/.test(d.getElementById('xlStatus').textContent) && xlBlobs.length === 3 && !/Excel 未更新/.test(d.getElementById('headSum').textContent), '關掉檔案後按「Excel 未更新」重寫');
-    const bytes = new Uint8Array(await xlBlobs[xlBlobs.length - 1].arrayBuffer());
-    let bin = ''; bytes.forEach(x => { bin += String.fromCharCode(x); });
-    document.getElementById('xlsx').textContent = btoa(bin);
+    // 本月明細：列出這個月的每一筆，可以直接刪
+    const txList = () => d.getElementById('bTxs');
+    const nThis = bud().tx.filter(t => t.date.slice(0, 7) === ym).length;
+    ok(txList().querySelectorAll('.txs li').length === nThis && nThis > 0 && /咖啡豆/.test(txList().textContent) && /娛樂社交/.test(txList().textContent), '本月明細列出這個月每一筆 ' + nThis);
+    const firstDel = txList().querySelector('[data-del]'), delId = firstDel.dataset.del;
+    firstDel.click();
+    ok(!bud().tx.some(t => t.id === delId) && txList().querySelectorAll('.txs li').length === nThis - 1, '從本月明細刪除');
+    d.getElementById('toastUndo').click();
+    ok(bud().tx.some(t => t.id === delId), '本月明細刪除可復原');
 
     // 分頁開著過了午夜：日期自動換成今天；手動改過的日期不動
     const RealDate = w.Date, shift = 86400000 * 40; // 跳 40 天，一定跨月
