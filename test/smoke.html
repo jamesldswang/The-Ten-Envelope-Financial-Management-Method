@@ -193,6 +193,37 @@ async function run(w, d) {
     d.getElementById('bPrev').click(); d.getElementById('bPrev').click(); d.getElementById('bPrev').click();
     for (let i = 0; i < 6 && !/^\d+ 年 \d+ 月$/.test(d.getElementById('bMonth').textContent); i++) d.getElementById(/未來/.test(d.getElementById('bMonth').textContent) ? 'bPrev' : 'bNext').click();
 
+    // 合併匯入：另一台的新紀錄加進來、另一台刪掉的刪掉、比較新的分配設定蓋過來、品項合在一起；再匯入一次不會重複
+    const importJson = async obj => {
+      const dt = new w.DataTransfer();
+      dt.items.add(new w.File([JSON.stringify(obj)], 'backup.json', { type: 'application/json' }));
+      const inp = d.getElementById('importFile');
+      inp.files = dt.files;
+      inp.dispatchEvent(new w.Event('change'));
+      await sleep(100);
+    };
+    const local = bud(), victim = local.tx[0];
+    const other = JSON.parse(JSON.stringify(local));
+    other.tx = other.tx.filter(t => t.id !== victim.id);
+    other.tx.push({ id: 'other1', date: local.tx[0].date, env: 'e2', amount: 300, note: '公車' });
+    other.deleted = [victim.id];
+    other.envelopes[0].name = '餐飲';
+    other.setupAt = Date.now() + 1000;
+    other.items = { 公車: 'e2' };
+    d.getElementById('importBtn').click = () => {};
+    await importJson(other);
+    const m1 = bud();
+    ok(m1.tx.length === local.tx.length && m1.tx.some(t => t.id === 'other1') && !m1.tx.some(t => t.id === victim.id), '合併：加新紀錄、刪另一台刪掉的');
+    ok(m1.envelopes[0].name === '餐飲' && m1.items['公車'] === 'e2' && m1.items['貓砂'] === 'e6', '合併：用比較新的分配設定、品項合在一起');
+    ok(/新增 1 筆、刪除 1 筆，分配設定用備份的/.test(d.getElementById('toastMsg').textContent), '合併提示 ' + d.getElementById('toastMsg').textContent);
+    await importJson(other);
+    ok(bud().tx.length === m1.tx.length && /新增 0 筆/.test(d.getElementById('toastMsg').textContent), '同一個備份再合併一次不會重複');
+    const older = JSON.parse(JSON.stringify(other)); older.setupAt = 0; older.envelopes[0].name = '舊名字';
+    await importJson(older);
+    ok(bud().envelopes[0].name === '餐飲' && /保留這裡的/.test(d.getElementById('toastMsg').textContent), '備份的設定比較舊就保留這裡的');
+    d.getElementById('toastUndo').click();
+    ok(bud().tx.length === m1.tx.length, '合併可復原');
+
     // 清空與復原
     w.confirm = () => true;
     const nTx = bud().tx.length;

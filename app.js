@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.5.0';
+  const VERSION = '0.6.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -62,6 +62,8 @@
       months,
       tx: Array.isArray(b.tx) ? b.tx : [],
       items: b.items && typeof b.items === 'object' ? Object.fromEntries(Object.entries(b.items).filter(([, id]) => ENV_IDS.includes(id))) : {},
+      deleted: Array.isArray(b.deleted) ? b.deleted.filter(x => typeof x === 'string') : [], // 刪掉的紀錄 id（合併匯入時不會從另一台又冒出來）
+      setupAt: +b.setupAt || 0, // 最後一次儲存分配的時間（合併匯入時用比較新的設定）
     };
   }
   let data;
@@ -286,7 +288,7 @@
     const del = e.target.closest('[data-del]');
     if (del) {
       const t = data.tx.find(x => x.id === del.dataset.del);
-      if (t) withUndo(`已刪除 ${envName(t.env)} ${money(t.amount)}`, () => { data.tx = data.tx.filter(x => x !== t); });
+      if (t) withUndo(`已刪除 ${envName(t.env)} ${money(t.amount)}`, () => { data.tx = data.tx.filter(x => x !== t); data.deleted.push(t.id); });
       return;
     }
     const row = e.target.closest('.env');
@@ -370,6 +372,7 @@
     setupDirty = false;
     withUndo('已儲存信封分配', () => {
       data.income = income;
+      data.setupAt = Date.now();
       data.incomes = incomes;
       data.envelopes.forEach(e => { e.name = $(`[data-name="${e.id}"]`).value.trim() || e.name; e.amount = alloc[e.id]; });
       // 套用到正在看的月份，以及之後已建立的月份；之前的月份保留原本預算
@@ -430,7 +433,30 @@
     downloadBackup();
     toast('這個瀏覽器不能選位置，已存到「下載」資料夾');
   });
-  $('#importBtn').addEventListener('click', () => $('#importFile').click());
+  // 合併匯入：記帳紀錄取聯集（同一筆不重複，任一邊刪掉的就刪掉）；分配設定用比較新儲存的那邊；記住的品項合在一起（備份的優先）
+  function mergeBudget(local, inc) {
+    const out = JSON.parse(JSON.stringify(local));
+    const deleted = new Set([...local.deleted, ...inc.deleted]);
+    const ids = new Set(local.tx.map(t => t.id));
+    let added = 0;
+    for (const t of inc.tx) if (!ids.has(t.id)) { ids.add(t.id); out.tx.push(t); if (!deleted.has(t.id)) added++; }
+    const removed = local.tx.filter(t => deleted.has(t.id)).length;
+    out.tx = out.tx.filter(t => !deleted.has(t.id));
+    out.deleted = [...deleted];
+    const useInc = inc.setupAt >= local.setupAt;
+    if (useInc) {
+      out.income = inc.income; out.incomes = inc.incomes; out.envelopes = inc.envelopes; out.setupAt = inc.setupAt;
+    }
+    for (const k of new Set([...Object.keys(local.months), ...Object.keys(inc.months)])) {
+      const a = local.months[k], b = inc.months[k];
+      out.months[k] = JSON.parse(JSON.stringify(a && b ? (useInc ? b : a) : a || b));
+    }
+    out.items = { ...local.items, ...inc.items };
+    return { out, added, removed, useInc };
+  }
+  let importMode = 'merge';
+  $('#importBtn').addEventListener('click', () => { importMode = 'merge'; $('#importFile').click(); });
+  $('#replaceBtn').addEventListener('click', () => { importMode = 'replace'; $('#importFile').click(); });
   $('#importFile').addEventListener('change', async e => {
     const f = e.target.files[0];
     e.target.value = '';
@@ -438,9 +464,14 @@
     try {
       const d = JSON.parse(await f.text());
       if (!Array.isArray(d.envelopes) || !Array.isArray(d.tx)) throw new Error('不是信封理財的備份檔');
-      if (!confirm(`匯入 ${d.tx.length} 筆紀錄？目前的資料會被取代。`)) return;
       setupDirty = false;
-      withUndo('已匯入', () => { data = normBudget(d); });
+      if (importMode === 'replace') {
+        if (!confirm(`匯入 ${d.tx.length} 筆紀錄？目前的資料會被整個取代。`)) return;
+        withUndo('已匯入（取代）', () => { data = normBudget(d); });
+        return;
+      }
+      const r = mergeBudget(data, normBudget(d));
+      withUndo(`合併完成：新增 ${r.added} 筆` + (r.removed ? `、刪除 ${r.removed} 筆` : '') + `，分配設定${r.useInc ? '用備份的' : '保留這裡的（比較新）'}`, () => { data = r.out; });
     } catch (err) { toast('匯入失敗：' + err.message); }
   });
   $('#wipeBtn').addEventListener('click', () => {
