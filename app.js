@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.3.0';
+  const VERSION = '0.4.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -25,8 +25,24 @@
   const ENV_IDS = ENVS.map((_, i) => 'e' + (i + 1));
   const SAVE_ENV = 'e10';
 
+  // 內建常見品項 → 信封；品項名稱包含這些字就自動歸類（使用者記過的優先）
+  const DEFAULT_ITEMS = {
+    e1: '早餐、午餐、晚餐、宵夜、便當、外食、外送、Uber Eats、foodpanda、咖啡、飲料、手搖、買菜、菜市場、超市、全聯、水果、零食、麵包、米、肉、牛奶',
+    e2: '捷運、公車、高鐵、台鐵、火車、計程車、Uber、加油、油錢、停車、過路費、eTag、悠遊卡、機車、保養車、洗車',
+    e3: '電費、水費、瓦斯、網路、電話費、手機費、月租費、第四台',
+    e4: '房租、房貸、管理費、修繕、家具、家電',
+    e5: '電影、聚餐、唱歌、KTV、旅遊、旅行、住宿、遊戲、訂閱、Netflix、Spotify、門票',
+    e6: '衣服、褲子、鞋、包包、保養品、化妝品、衛生紙、洗髮精、沐浴乳、洗衣精、日用品、剪髮、美髮',
+    e7: '書、課程、學費、補習、文具、講座',
+    e8: '看診、掛號、診所、醫院、藥、保費、保險、牙醫、健檢、眼鏡',
+    e9: '紅包、禮金、禮物、稅、罰單、捐款、奉獻、什一、手續費',
+    e10: '存款、定存、儲蓄、存錢',
+  };
+  const BUILTIN_ITEMS = Object.entries(DEFAULT_ITEMS).flatMap(([id, s]) => s.split('、').map(k => [k, id]));
+
   // ---------- 資料 ----------
-  // { income, incomes: [{ name, amount }], envelopes: [{ id, name, amount }], months: { 'YYYY-MM': { income, incomes, alloc: { e1: 金額 } } }, tx: [{ id, date, env, amount, note }] }
+  // { income, incomes: [{ name, amount }], envelopes: [{ id, name, amount }], months: { 'YYYY-MM': { income, incomes, alloc: { e1: 金額 } } },
+  //   tx: [{ id, date, env, amount, note }]（note 就是品項名稱）, items: { 品項: 信封 id }（記過的品項自動歸類） }
   // income 是 incomes 的加總；舊資料只有 income 時當成一筆「收入」
   function normIncomes(list, income) {
     const a = Array.isArray(list) ? list.map(x => ({ name: String((x && x.name) || '').trim(), amount: +(x && x.amount) || 0 })).filter(x => x.amount > 0) : [];
@@ -45,6 +61,7 @@
       envelopes: ENV_IDS.map((id, i) => { const o = old.find(e => e.id === id) || {}; return { id, name: o.name || ENVS[i][0], amount: +o.amount || 0 }; }),
       months,
       tx: Array.isArray(b.tx) ? b.tx : [],
+      items: b.items && typeof b.items === 'object' ? Object.fromEntries(Object.entries(b.items).filter(([, id]) => ENV_IDS.includes(id))) : {},
     };
   }
   let data;
@@ -54,6 +71,20 @@
     renderAll();
   }
   const envName = id => (data.envelopes.find(e => e.id === id) || {}).name || id;
+
+  // 品項自動歸類：記過的完全相同 → 內建完全相同 → 名稱包含的關鍵字（記過的、內建的，取最長的）
+  const itemKey = s => String(s || '').trim().toLowerCase();
+  function guessEnv(item) {
+    const k = itemKey(item);
+    if (!k) return null;
+    const learned = Object.entries(data.items).map(([n, id]) => [itemKey(n), id]);
+    const all = [...learned, ...BUILTIN_ITEMS.map(([n, id]) => [itemKey(n), id])];
+    const exact = all.find(([n]) => n === k);
+    if (exact) return exact[1];
+    let best = null;
+    for (const [n, id] of all) if (n && k.includes(n) && (!best || n.length > best[0].length)) best = [n, id];
+    return best && best[1];
+  }
 
   // ---------- 提示 / 復原 ----------
   let toastTimer, undoFn = null;
@@ -194,6 +225,7 @@
     [...$('#bEnv').options].forEach(o => { o.textContent = envName(o.value); });
     renderHead();
     renderBudget();
+    renderItems();
     if (!setupDirty) renderSetup();
   }
 
@@ -202,6 +234,18 @@
   function resetDate() { $('#bDate').value = viewYm === thisYm() ? today() : viewYm < thisYm() ? lastDay(viewYm) : viewYm + '-01'; }
   function goMonth(n) { viewYm = shiftYm(viewYm, n); openEnv = null; setupDirty = false; resetDate(); renderAll(); }
   ['#bEnv', '#bAmt', '#bDate'].forEach(s => $(s).addEventListener('input', renderWarn));
+  // 打品項 → 自動選信封（手動改過信封就不再自動蓋掉，直到品項清空）
+  let envPicked = false;
+  $('#bEnv').addEventListener('input', () => { envPicked = true; $('#bAuto').textContent = ''; });
+  $('#bNote').addEventListener('input', () => {
+    const item = $('#bNote').value;
+    if (!item.trim()) { envPicked = false; $('#bAuto').textContent = ''; return; }
+    if (envPicked) return;
+    const id = guessEnv(item);
+    if (id) { $('#bEnv').value = id; $('#bAuto').textContent = '自動歸到「' + envName(id) + '」，不對可以改'; }
+    else $('#bAuto').textContent = '新品項，請選信封，下次會自動歸類';
+    renderWarn();
+  });
   $('#bPrev').addEventListener('click', () => goMonth(-1));
   $('#bNext').addEventListener('click', () => goMonth(1));
   $('#bAdd').addEventListener('click', () => {
@@ -210,11 +254,13 @@
     const ym = date.slice(0, 7), name = envName(id);
     const { plan, spent } = monthStats(ym), after = spent[id] + amt, bud = plan.alloc[id] || 0;
     const msg = `${name} 記了 ${money(amt)}` + (id !== SAVE_ENV && after > bud ? `，超支 ${money(after - bud)}，這個月先停手` : '');
+    const item = $('#bNote').value.trim();
     withUndo(msg, () => {
       pinMonth(ym);
-      data.tx.push({ id: uid(), date, env: id, amount: amt, note: $('#bNote').value.trim() });
+      data.tx.push({ id: uid(), date, env: id, amount: amt, note: item });
+      if (item) data.items[item] = id; // 記住這個品項歸在哪個信封
     });
-    $('#bAmt').value = ''; $('#bNote').value = '';
+    $('#bAmt').value = ''; $('#bNote').value = ''; $('#bAuto').textContent = ''; envPicked = false;
     renderWarn();
   });
   $('#bEnvs').addEventListener('click', e => {
@@ -311,6 +357,24 @@
       data.months[viewYm] = { income, incomes, alloc };
       Object.keys(data.months).forEach(k => { if (k > viewYm) data.months[k] = { income, incomes: incomes.map(x => ({ ...x })), alloc: { ...alloc } }; });
     });
+  });
+
+  // ---------- 設定：記住的品項 ----------
+  function renderItems() {
+    const names = Object.keys(data.items).sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+    $('#itemList').innerHTML = names.length
+      ? ENV_IDS.map(id => {
+        const list = names.filter(n => data.items[n] === id);
+        return list.length ? `<div class="items"><b>${esc(envName(id))}</b>${list.map(n => `<span class="chip">${esc(n)}<button data-forget="${esc(n)}" aria-label="忘記 ${esc(n)}">✕</button></span>`).join('')}</div>` : '';
+      }).join('')
+      : '<p class="muted" style="margin:0">還沒有。記帳時打品項名稱，就會記住它歸在哪個信封。</p>';
+    $('#itemOptions').innerHTML = [...new Set([...names, ...BUILTIN_ITEMS.map(x => x[0])])].map(n => `<option value="${esc(n)}">`).join('');
+  }
+  $('#itemList').addEventListener('click', e => {
+    const b = e.target.closest('[data-forget]');
+    if (!b) return;
+    const n = b.dataset.forget;
+    withUndo(`已忘記「${n}」`, () => { delete data.items[n]; });
   });
 
   // ---------- 設定：備份 ----------

@@ -87,6 +87,33 @@ async function run(w, d) {
     d.getElementById('toastUndo').click();
     ok(bud().tx.length === 1, '刪除可復原');
 
+    // 品項自動歸類
+    const env = () => d.getElementById('bEnv').value, auto = () => d.getElementById('bAuto').textContent;
+    set('#bNote', '午餐便當');
+    ok(env() === 'e1' && /自動歸到「吃飯」/.test(auto()), '關鍵字歸類 ' + env() + ' ' + auto());
+    set('#bNote', 'Uber'); ok(env() === 'e2', 'Uber → 交通 ' + env());
+    set('#bNote', 'Uber Eats 晚餐'); ok(env() === 'e1', 'Uber Eats 晚餐 → 吃飯（取最長的字） ' + env());
+    set('#bNote', '貓砂');
+    ok(/新品項/.test(auto()), '新品項提示 ' + auto());
+    set('#bEnv', 'e6'); set('#bAmt', '200'); d.getElementById('bAdd').click();
+    ok(bud().items['貓砂'] === 'e6' && bud().tx.some(t => t.note === '貓砂' && t.env === 'e6'), '記住新品項');
+    ok(d.getElementById('bNote').value === '' && auto() === '', '記完清空品項');
+    d.getElementById('bEnv').value = 'e1'; set('#bNote', '貓砂');
+    ok(env() === 'e6', '記過的品項自動選信封 ' + env());
+    ok(/貓砂/.test(d.getElementById('itemList').textContent), '設定頁列出記住的品項');
+    set('#bNote', ''); set('#bNote', '咖啡');
+    ok(env() === 'e1', '內建品項 咖啡 → 吃飯');
+    set('#bEnv', 'e5'); set('#bNote', '咖啡豆');
+    ok(env() === 'e5', '手動改過信封，不再被自動蓋掉');
+    set('#bAmt', '100'); d.getElementById('bAdd').click();
+    set('#bNote', '咖啡豆');
+    ok(bud().items['咖啡豆'] === 'e5' && env() === 'e5', '改過的歸類會記住 ' + env());
+    d.querySelector('#itemList [data-forget="貓砂"]').click();
+    ok(!('貓砂' in bud().items), '忘記品項');
+    d.getElementById('toastUndo').click();
+    ok(bud().items['貓砂'] === 'e6', '忘記可復原');
+    set('#bNote', ''); set('#bAmt', '');
+
     d.getElementById('bPrev').click();
     ok(/已過/.test(d.getElementById('bMonth').textContent) && d.getElementById('bDate').value.slice(0, 7) < ym, '上個月 ' + d.getElementById('bDate').value);
     d.getElementById('bEnv').value = 'e1'; set('#bAmt', '12000'); d.getElementById('bAdd').click();
@@ -109,7 +136,7 @@ async function run(w, d) {
     d.getElementById('saveBtn').click();
     await new Promise(r => setTimeout(r, 50));
     const bk = JSON.parse(written || '{}');
-    ok(bk.app === 'envelope-budget' && bk.tx.length === 2 && bk.incomes.length === 2, '儲存備份到選的位置');
+    ok(bk.app === 'envelope-budget' && bk.tx.length === 4 && bk.incomes.length === 2 && bk.items['咖啡豆'] === 'e5', '儲存備份到選的位置');
     ok(/已儲存備份/.test(d.getElementById('toastMsg').textContent), '儲存備份提示 ' + d.getElementById('toastMsg').textContent);
     w.showSaveFilePicker = async () => { throw new DOMException('cancel', 'AbortError'); };
     written = ''; d.getElementById('saveBtn').click();
@@ -118,10 +145,11 @@ async function run(w, d) {
 
     // 清空與復原
     w.confirm = () => true;
+    const nTx = bud().tx.length;
     d.getElementById('wipeBtn').click();
     ok(bud().tx.length === 0 && bud().income === 0, '清空全部');
     d.getElementById('toastUndo').click();
-    ok(bud().tx.length === 2 && bud().income === 50000, '清空可復原');
+    ok(bud().tx.length === nTx && bud().income === 50000 && bud().items['貓砂'] === 'e6', '清空可復原');
   } catch (e) { log.push('FAIL 例外 ' + e.stack); }
   out.textContent = log.join('\n') + '\n' + (log.some(l => l.startsWith('FAIL')) ? 'SMOKE FAILED' : 'SMOKE OK');
   out.id = 'done';
