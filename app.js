@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -316,13 +316,36 @@
   // ---------- 設定：備份 ----------
   $('#version').textContent = '信封理財 v' + VERSION;
   $('#headVer').textContent = 'v' + VERSION;
-  $('#exportBtn').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify({ app: 'envelope-budget', version: VERSION, exportedAt: new Date().toISOString(), ...data }, null, 2)], { type: 'application/json' });
+  const backupJson = () => JSON.stringify({ app: 'envelope-budget', version: VERSION, exportedAt: new Date().toISOString(), ...data }, null, 2);
+  const backupName = () => `信封理財-${today()}.json`;
+  function downloadBackup() {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `信封理財-${today()}.json`;
+    a.href = URL.createObjectURL(new Blob([backupJson()], { type: 'application/json' }));
+    a.download = backupName();
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  $('#exportBtn').addEventListener('click', downloadBackup);
+  // 選位置存：電腦 Chrome／Edge 跳出「另存新檔」；手機跳出分享選單（Google 雲端硬碟、LINE、Email…）；都不支援就直接下載
+  $('#saveBtn').addEventListener('click', async () => {
+    const json = backupJson(), name = backupName();
+    if (window.showSaveFilePicker) {
+      try {
+        const h = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: '信封理財備份', accept: { 'application/json': ['.json'] } }] });
+        const w = await h.createWritable();
+        await w.write(json);
+        await w.close();
+        toast('已儲存備份：' + h.name);
+        return;
+      } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const file = new File([json], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    downloadBackup();
+    toast('這個瀏覽器不能選位置，已存到「下載」資料夾');
   });
   $('#importBtn').addEventListener('click', () => $('#importFile').click());
   $('#importFile').addEventListener('change', async e => {

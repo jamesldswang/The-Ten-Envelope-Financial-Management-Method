@@ -15,7 +15,7 @@ f.onload = async () => {
   await new Promise(r => f.addEventListener('load', r, { once: true }));
   run(f.contentWindow, f.contentWindow.document);
 };
-function run(w, d) {
+async function run(w, d) {
   const log = [];
   const ok = (cond, msg) => log.push((cond ? 'PASS ' : 'FAIL ') + msg);
   const bud = () => JSON.parse(w.localStorage.getItem('envelope-budget'));
@@ -102,6 +102,19 @@ function run(w, d) {
     ok(/超支 \$2,000/.test(d.querySelector('[data-env=e1]').innerText), '上個月仍是舊預算');
     d.getElementById('bNext').click();
     ok(/剩 \$12,000/.test(d.querySelector('[data-env=e1]').innerText), '本月用新預算');
+
+    // 儲存備份到…：模擬另存新檔
+    let written = '';
+    w.showSaveFilePicker = async o => ({ name: o.suggestedName, createWritable: async () => ({ write: async s => { written += s; }, close: async () => {} }) });
+    d.getElementById('saveBtn').click();
+    await new Promise(r => setTimeout(r, 50));
+    const bk = JSON.parse(written || '{}');
+    ok(bk.app === 'envelope-budget' && bk.tx.length === 2 && bk.incomes.length === 2, '儲存備份到選的位置');
+    ok(/已儲存備份/.test(d.getElementById('toastMsg').textContent), '儲存備份提示 ' + d.getElementById('toastMsg').textContent);
+    w.showSaveFilePicker = async () => { throw new DOMException('cancel', 'AbortError'); };
+    written = ''; d.getElementById('saveBtn').click();
+    await new Promise(r => setTimeout(r, 50));
+    ok(written === '', '取消另存不會存');
 
     // 清空與復原
     w.confirm = () => true;

@@ -157,13 +157,14 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; }
     <div class="card">
       <h2>資料</h2>
       <div class="row">
-        <button id="exportBtn">匯出備份</button>
+        <button id="saveBtn">儲存備份到…</button>
+        <button id="exportBtn">下載備份</button>
         <button id="importBtn">匯入備份</button>
         <input type="file" id="importFile" accept="application/json,.json" hidden>
         <span class="grow"></span>
         <button class="danger" id="wipeBtn">清空全部</button>
       </div>
-      <p class="muted">資料只存在這支手機的瀏覽器裡，換手機或清除瀏覽器資料前請先匯出。</p>
+      <p class="muted">資料只存在這支手機的瀏覽器裡，換手機或清除瀏覽器資料前請先備份。<br>「儲存備份到…」可以選要存去哪裡：手機會跳出分享選單（例如存到 Google 雲端硬碟、傳 LINE 給自己），電腦會跳出另存新檔；「下載備份」直接存到「下載」資料夾。</p>
     </div>
     <p class="muted" style="text-align:center" id="version"></p>
   </section>
