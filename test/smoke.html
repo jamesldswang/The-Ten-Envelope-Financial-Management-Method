@@ -143,6 +143,21 @@ async function run(w, d) {
     await new Promise(r => setTimeout(r, 50));
     ok(written === '', '取消另存不會存');
 
+    // 分頁開著過了午夜：日期自動換成今天；手動改過的日期不動
+    const RealDate = w.Date, shift = 86400000 * 40; // 跳 40 天，一定跨月
+    const later = new RealDate(RealDate.now() + shift), ymd = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+    w.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + shift); } static now() { return RealDate.now() + shift; } };
+    w.dispatchEvent(new w.Event('focus'));
+    ok(d.getElementById('bDate').value === ymd(later), '換日後日期自動更新 ' + d.getElementById('bDate').value);
+    ok(d.getElementById('bMonth').textContent.startsWith(`${later.getFullYear()} 年 ${later.getMonth() + 1} 月`), '換月後跟著看新的月份 ' + d.getElementById('bMonth').textContent);
+    set('#bDate', '2020-01-05');
+    w.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + shift * 2); } static now() { return RealDate.now() + shift * 2; } };
+    w.dispatchEvent(new w.Event('focus'));
+    ok(d.getElementById('bDate').value === '2020-01-05', '手動改過的日期不會被換掉');
+    w.Date = RealDate;
+    d.getElementById('bPrev').click(); d.getElementById('bPrev').click(); d.getElementById('bPrev').click();
+    for (let i = 0; i < 6 && !/^\d+ 年 \d+ 月$/.test(d.getElementById('bMonth').textContent); i++) d.getElementById(/未來/.test(d.getElementById('bMonth').textContent) ? 'bPrev' : 'bNext').click();
+
     // 清空與復原
     w.confirm = () => true;
     const nTx = bud().tx.length;

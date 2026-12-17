@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.4.0';
+  const VERSION = '0.4.1';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -231,7 +231,23 @@
 
   // ---------- 記帳 ----------
   $('#bEnv').innerHTML = ENV_IDS.map(id => `<option value="${id}"></option>`).join('');
-  function resetDate() { $('#bDate').value = viewYm === thisYm() ? today() : viewYm < thisYm() ? lastDay(viewYm) : viewYm + '-01'; }
+  // autoDate：自動填的日期（使用者沒改過就跟著換日更新）；shownYm：上次看到的「本月」
+  let autoDate = '', shownYm = thisYm();
+  function resetDate() { $('#bDate').value = autoDate = viewYm === thisYm() ? today() : viewYm < thisYm() ? lastDay(viewYm) : viewYm + '-01'; }
+  // 分頁開著過了午夜：正在看本月就跟著換到新的月份；日期沒手動改過就換成今天
+  function checkNewDay() {
+    const cur = thisYm();
+    let changed = false;
+    if (cur !== shownYm) { if (viewYm === shownYm) { viewYm = cur; openEnv = null; } shownYm = cur; changed = true; }
+    if ($('#bDate').value === autoDate) {
+      const before = autoDate;
+      resetDate();
+      if (autoDate !== before) changed = true;
+    }
+    if (changed) renderAll();
+  }
+  setInterval(checkNewDay, 60000);
+  window.addEventListener('focus', checkNewDay);
   function goMonth(n) { viewYm = shiftYm(viewYm, n); openEnv = null; setupDirty = false; resetDate(); renderAll(); }
   ['#bEnv', '#bAmt', '#bDate'].forEach(s => $(s).addEventListener('input', renderWarn));
   // 打品項 → 自動選信封（手動改過信封就不再自動蓋掉，直到品項清空）
@@ -438,7 +454,7 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) renderAll(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkNewDay(); renderAll(); } });
   resetDate();
   renderAll();
   // 還沒設定收入 → 先到「分配」
