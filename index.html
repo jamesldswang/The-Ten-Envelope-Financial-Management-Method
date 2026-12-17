@@ -70,6 +70,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .txs li { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
 .txs li button { padding: 2px 8px; font-size: 12px; }
 #bSetupTable input { width: 100%; padding: 6px 8px; }
+#bIncomes .income { margin-bottom: 8px; flex-wrap: nowrap; }
+#bIncomes .income button { padding: 6px 10px; }
 #bSetupTable td { padding: 4px; }
 nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; display: flex; background: var(--card);
   border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
@@ -123,9 +125,14 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; }
     <div class="card">
       <h2 id="setupTitle">收入與信封分配</h2>
       <p class="muted" style="margin-top:0">發薪日先把收入分進 10 個信封，每個信封專款專用、花完就停。名稱和金額都能改，改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
+      <div class="row" style="margin-bottom:6px">
+        <b class="grow">每月可用收入</b>
+        <span>合計 <b id="bIncomeTotal">$0</b></span>
+      </div>
+      <div id="bIncomes"></div>
       <div class="row" style="margin-bottom:10px">
-        <label for="bIncome" class="grow">每月可用收入</label>
-        <input id="bIncome" type="number" inputmode="numeric" min="0" step="any" style="width:140px">
+        <button id="bAddIncome">＋ 新增收入</button>
+        <span class="muted grow">薪水、獎金、兼職等，自動加總</span>
       </div>
       <table id="bSetupTable"></table>
       <p id="bAllocMsg" class="muted"></p>

@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.1.0';
+  const VERSION = '0.2.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,14 +26,24 @@
   const SAVE_ENV = 'e10';
 
   // ---------- 資料 ----------
-  // { income, envelopes: [{ id, name, amount }], months: { 'YYYY-MM': { income, alloc: { e1: 金額 } } }, tx: [{ id, date, env, amount, note }] }
+  // { income, incomes: [{ name, amount }], envelopes: [{ id, name, amount }], months: { 'YYYY-MM': { income, incomes, alloc: { e1: 金額 } } }, tx: [{ id, date, env, amount, note }] }
+  // income 是 incomes 的加總；舊資料只有 income 時當成一筆「收入」
+  function normIncomes(list, income) {
+    const a = Array.isArray(list) ? list.map(x => ({ name: String((x && x.name) || '').trim(), amount: +(x && x.amount) || 0 })).filter(x => x.amount > 0) : [];
+    return a.length || !(+income > 0) ? a : [{ name: '收入', amount: +income }];
+  }
+  const sumIncomes = list => list.reduce((s, x) => s + x.amount, 0);
   function normBudget(b) {
     b = b && typeof b === 'object' ? b : {};
     const old = Array.isArray(b.envelopes) ? b.envelopes : [];
+    const incomes = normIncomes(b.incomes, b.income);
+    const months = b.months && typeof b.months === 'object' ? b.months : {};
+    Object.values(months).forEach(m => { if (m && typeof m === 'object') { m.incomes = normIncomes(m.incomes, m.income); m.income = sumIncomes(m.incomes); } });
     return {
-      income: +b.income || 0,
+      income: sumIncomes(incomes),
+      incomes,
       envelopes: ENV_IDS.map((id, i) => { const o = old.find(e => e.id === id) || {}; return { id, name: o.name || ENVS[i][0], amount: +o.amount || 0 }; }),
-      months: b.months && typeof b.months === 'object' ? b.months : {},
+      months,
       tx: Array.isArray(b.tx) ? b.tx : [],
     };
   }
@@ -80,7 +90,7 @@
   function monthPlan(ym) {
     const s = data.months[ym];
     if (s) return s;
-    return { income: data.income, alloc: Object.fromEntries(data.envelopes.map(e => [e.id, e.amount])) };
+    return { income: data.income, incomes: data.incomes, alloc: Object.fromEntries(data.envelopes.map(e => [e.id, e.amount])) };
   }
   function pinMonth(ym) { if (!data.months[ym]) data.months[ym] = JSON.parse(JSON.stringify(monthPlan(ym))); }
   function monthStats(ym) {
@@ -225,21 +235,38 @@
   function renderSetup() {
     const plan = monthPlan(viewYm);
     $('#setupTitle').textContent = `收入與信封分配（${ymLabel(viewYm)}起）`;
-    $('#bIncome').value = plan.income || '';
+    const list = plan.incomes && plan.incomes.length ? plan.incomes : [{ name: '薪水', amount: '' }];
+    $('#bIncomes').innerHTML = '';
+    list.forEach(x => addIncomeRow(x.name, x.amount));
     $('#bSetupTable').innerHTML = '<tr><th>信封</th><th class="num">金額</th><th class="num">比例</th></tr>' +
       data.envelopes.map(e => `<tr><td><input data-name="${e.id}" value="${esc(e.name)}" aria-label="信封名稱"></td>
         <td><input data-amt="${e.id}" type="number" inputmode="numeric" min="0" step="any" value="${plan.alloc[e.id] || ''}" aria-label="${esc(e.name)} 金額" style="text-align:right"></td>
         <td class="num" data-pct="${e.id}"></td></tr>`).join('');
     updateAllocMsg();
   }
+  function addIncomeRow(name, amount) {
+    const row = document.createElement('div');
+    row.className = 'row income';
+    row.innerHTML = `<input data-iname class="grow" value="${esc(name)}" placeholder="來源（薪水、獎金、兼職…）" aria-label="收入來源">
+      <input data-iamt type="number" inputmode="numeric" min="0" step="any" value="${amount || ''}" placeholder="金額" aria-label="收入金額" style="width:120px;text-align:right">
+      <button data-idel aria-label="刪除這筆收入">✕</button>`;
+    $('#bIncomes').appendChild(row);
+    return row;
+  }
+  function incomeValues() {
+    return [...document.querySelectorAll('#bIncomes .income')]
+      .map(r => ({ name: r.querySelector('[data-iname]').value.trim(), amount: parseFloat(r.querySelector('[data-iamt]').value) || 0 }))
+      .filter(x => x.amount > 0);
+  }
   function setupValues() {
-    const income = parseFloat($('#bIncome').value) || 0;
+    const incomes = incomeValues(), income = sumIncomes(incomes);
     const alloc = Object.fromEntries(ENV_IDS.map(id => [id, parseFloat($(`[data-amt="${id}"]`).value) || 0]));
-    return { income, alloc };
+    return { income, incomes, alloc };
   }
   function updateAllocMsg() {
     const { income, alloc } = setupValues(), total = Object.values(alloc).reduce((a, b) => a + b, 0);
     ENV_IDS.forEach(id => { $(`[data-pct="${id}"]`).textContent = income ? Math.round(alloc[id] / income * 100) + '%' : ''; });
+    $('#bIncomeTotal').textContent = money(income);
     const m = $('#bAllocMsg');
     m.className = 'muted';
     if (!income) m.textContent = `已分配 ${money(total)}`;
@@ -248,9 +275,21 @@
     else m.textContent = `剛好分完 ${money(total)} 👍`;
   }
   $('#pageSetup').addEventListener('input', () => { setupDirty = true; updateAllocMsg(); });
+  $('#bAddIncome').addEventListener('click', () => {
+    setupDirty = true;
+    addIncomeRow('', '').querySelector('[data-iname]').focus();
+  });
+  $('#bIncomes').addEventListener('click', e => {
+    const del = e.target.closest('[data-idel]');
+    if (!del) return;
+    del.closest('.income').remove();
+    if (!$('#bIncomes .income')) addIncomeRow('', '');
+    setupDirty = true;
+    updateAllocMsg();
+  });
   $('#bSuggest').addEventListener('click', () => {
-    const income = parseFloat($('#bIncome').value) || 0;
-    if (!income) { toast('先填每月可用收入'); $('#bIncome').focus(); return; }
+    const { income } = setupValues();
+    if (!income) { toast('先填每月可用收入'); $('#bIncomes [data-iamt]').focus(); return; }
     let rest = income;
     ENV_IDS.forEach((id, i) => {
       // 取整到百元，零頭全部放進儲蓄
@@ -262,14 +301,15 @@
     updateAllocMsg();
   });
   $('#bSaveSetup').addEventListener('click', () => {
-    const { income, alloc } = setupValues();
+    const { income, incomes, alloc } = setupValues();
     setupDirty = false;
     withUndo('已儲存信封分配', () => {
       data.income = income;
+      data.incomes = incomes;
       data.envelopes.forEach(e => { e.name = $(`[data-name="${e.id}"]`).value.trim() || e.name; e.amount = alloc[e.id]; });
       // 套用到正在看的月份，以及之後已建立的月份；之前的月份保留原本預算
-      data.months[viewYm] = { income, alloc };
-      Object.keys(data.months).forEach(k => { if (k > viewYm) data.months[k] = { income, alloc: { ...alloc } }; });
+      data.months[viewYm] = { income, incomes, alloc };
+      Object.keys(data.months).forEach(k => { if (k > viewYm) data.months[k] = { income, incomes: incomes.map(x => ({ ...x })), alloc: { ...alloc } }; });
     });
   });
 

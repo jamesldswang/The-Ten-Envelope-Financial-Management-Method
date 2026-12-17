@@ -27,21 +27,33 @@ function run(w, d) {
     ok(/還沒設定收入/.test(d.getElementById('bSum').textContent), '摘要提示先設定');
     d.getElementById('bSuggest').click();
     ok(/先填/.test(d.getElementById('toastMsg').textContent), '沒收入按建議比例 → 提示');
-    set('#bIncome', '50000');
+    set('#bIncomes [data-iamt]', '50000');
     d.getElementById('bSuggest').click();
     const amts = [...d.querySelectorAll('[data-amt]')].map(i => +i.value);
     ok(amts.join(',') === '10000,4000,3500,12500,2500,2500,2500,2500,2500,7500', '依建議比例分配 ' + amts.join(','));
     ok(/剛好分完/.test(d.getElementById('bAllocMsg').textContent), '分配提示 ' + d.getElementById('bAllocMsg').textContent);
-    set('#bIncome', '33333'); d.getElementById('bSuggest').click();
+    set('#bIncomes [data-iamt]', '33333'); d.getElementById('bSuggest').click();
     const a2 = [...d.querySelectorAll('[data-amt]')].map(i => +i.value);
     ok(a2.reduce((a, b) => a + b, 0) === 33333 && a2.slice(0, 9).every(v => v % 100 === 0), '零頭放儲蓄 ' + a2.join(','));
-    set('#bIncome', '50000'); d.getElementById('bSuggest').click();
+    // 多筆收入加總：40000 + 10000 = 50000
+    set('#bIncomes [data-iamt]', '40000');
+    d.getElementById('bAddIncome').click();
+    ok(d.querySelectorAll('#bIncomes .income').length === 2, '新增收入欄');
+    const r2 = d.querySelectorAll('#bIncomes .income')[1];
+    r2.querySelector('[data-iname]').value = '兼職';
+    set('#bIncomes .income:nth-child(2) [data-iamt]', '10000');
+    ok(d.getElementById('bIncomeTotal').textContent === '$50,000', '收入合計 ' + d.getElementById('bIncomeTotal').textContent);
+    d.getElementById('bAddIncome').click();
+    set('#bIncomes .income:nth-child(3) [data-iamt]', '999');
+    d.querySelector('#bIncomes .income:nth-child(3) [data-idel]').click();
+    ok(d.querySelectorAll('#bIncomes .income').length === 2 && d.getElementById('bIncomeTotal').textContent === '$50,000', '刪除收入欄');
+    d.getElementById('bSuggest').click();
     set('[data-amt=e1]', '20000');
     ok(/超出收入/.test(d.getElementById('bAllocMsg').textContent), '超出收入提示');
     set('[data-amt=e1]', '10000');
     set('[data-name=e1]', '吃飯');
     d.getElementById('bSaveSetup').click();
-    ok(bud().income === 50000 && bud().envelopes[0].name === '吃飯' && bud().envelopes[0].amount === 10000, '儲存分配');
+    ok(bud().income === 50000 && bud().incomes.length === 2 && bud().incomes[1].name === '兼職' && bud().envelopes[0].name === '吃飯' && bud().envelopes[0].amount === 10000, '儲存分配');
     ok(d.querySelector('#bEnv option').textContent === '吃飯', '下拉選單換新名稱');
     ok(/本月還能花 \$42,500/.test(d.getElementById('headSum').textContent), '標題 ' + d.getElementById('headSum').textContent);
 
