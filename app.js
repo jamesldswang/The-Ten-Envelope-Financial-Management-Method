@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.6.0';
+  const VERSION = '0.7.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -73,15 +73,16 @@
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { toast('儲存失敗：' + e.message); }
     renderAll();
     scheduleExcel();
+    scheduleSync();
   }
   const envName = id => (data.envelopes.find(e => e.id === id) || {}).name || id;
 
   // 品項自動歸類：記過的完全相同 → 內建完全相同 → 名稱包含的關鍵字（記過的、內建的，取最長的）
   const itemKey = s => String(s || '').trim().toLowerCase();
-  function guessEnv(item) {
+  function guessEnv(item, items) {
     const k = itemKey(item);
     if (!k) return null;
-    const learned = Object.entries(data.items).map(([n, id]) => [itemKey(n), id]);
+    const learned = Object.entries(items || data.items).map(([n, id]) => [itemKey(n), id]);
     const all = [...learned, ...BUILTIN_ITEMS.map(([n, id]) => [itemKey(n), id])];
     const exact = all.find(([n]) => n === k);
     if (exact) return exact[1];
@@ -155,7 +156,8 @@
     const bud = spendIds.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = spendIds.reduce((s, id) => s + spent[id], 0);
     const overs = spendIds.filter(id => spent[id] > (plan.alloc[id] || 0)).length;
     $('#headSum').innerHTML = (bud ? `本月還能花 <b class="${used > bud ? 'over' : ''}">${money(bud - used)}</b>` + (overs ? `<br><b class="over">${overs} 個信封超支</b>` : '') : '') +
-      (xlHandle && xlFailed ? `<br><button class="linkish" id="xlWarn">⚠ Excel 未更新</button>` : '');
+      (xlHandle && xlFailed ? `<br><button class="linkish" id="xlWarn">⚠ Excel 未更新</button>` : '') +
+      (syncCfg && syncState.ok === false ? `<br><button class="linkish" id="syWarn">⚠ 未同步（點我重試）</button>` : '');
   }
 
   function renderBudget() {
@@ -475,10 +477,138 @@
     } catch (err) { toast('匯入失敗：' + err.message); }
   });
   $('#wipeBtn').addEventListener('click', () => {
-    if (!confirm(`清空全部 ${data.tx.length} 筆紀錄和信封設定？`)) return;
+    if (!confirm(`清空全部 ${data.tx.length} 筆紀錄和信封設定？` + (syncCfg ? '\n已連 Google 試算表：試算表裡的紀錄也會一起刪掉。' : ''))) return;
     setupDirty = false;
     withUndo('已清空', () => { data = normBudget(null); });
   });
+
+  // ---------- Google 試算表同步（apps-script.gs） ----------
+  // 手機和電腦都讀寫同一份試算表。做法：base 是上次同步後試算表的狀態，把目前資料和 base 比對出變更（新增、修改、刪除、設定），
+  // 送給 Apps Script 套用後，拿回試算表的最新完整狀態。記帳、刪除、復原、匯入都不用個別處理；沒網路時變更留著，連上再補傳。
+  const SYNC_KEY = 'envelope-budget-sync', BASE_KEY = 'envelope-budget-base'; // 網址和密碼只存在這台，不會進備份檔
+  const EMPTY_STATE = () => ({ settings: null, months: {}, items: {}, tx: [] });
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const stable = o => JSON.stringify(o, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce((a, x) => (a[x] = v[x], a), {}) : v);
+  const canonTx = t => ({ id: String(t.id), date: String(t.date || ''), note: String(t.note || ''), env: String(t.env || ''), amount: +t.amount || 0 });
+  const canonSettings = s => s ? {
+    income: +s.income || 0,
+    incomes: (s.incomes || []).map(x => ({ name: String(x.name || ''), amount: +x.amount || 0 })),
+    envelopes: (s.envelopes || []).map(e => ({ id: String(e.id), name: String(e.name || ''), amount: +e.amount || 0 })),
+    setupAt: +s.setupAt || 0,
+  } : null;
+  const canonState = S => ({ settings: canonSettings(S && S.settings), months: (S && S.months) || {}, items: (S && S.items) || {}, tx: ((S && S.tx) || []).map(canonTx) });
+  const toShape = d => canonState({ settings: d, months: d.months, items: d.items, tx: d.tx });
+  // 試算表的狀態 → App 的資料；在試算表補記、信封名稱對不上的，用品項自動歸類（之後同步會把歸好的信封寫回去）
+  const fromShape = S => normBudget({
+    ...(S.settings || {}), months: clone(S.months), items: clone(S.items),
+    tx: S.tx.map(t => ({ ...t, env: ENV_IDS.includes(t.env) ? t.env : guessEnv(t.note, S.items) || 'e9' })),
+  });
+  function diffOps(base, cur) {
+    const ops = [], old = new Map(base.tx.map(t => [t.id, t])), now = new Set();
+    for (const t of cur.tx) { now.add(t.id); if (!old.has(t.id) || stable(old.get(t.id)) !== stable(t)) ops.push({ op: 'put', tx: t }); }
+    for (const t of base.tx) if (!now.has(t.id)) ops.push({ op: 'del', id: t.id });
+    if (stable(base.settings) !== stable(cur.settings)) ops.push({ op: 'settings', settings: cur.settings });
+    const months = {};
+    for (const k of Object.keys(cur.months)) if (stable(base.months[k]) !== stable(cur.months[k])) months[k] = cur.months[k];
+    if (Object.keys(months).length) ops.push({ op: 'months', months, setupAt: cur.settings ? cur.settings.setupAt : 0 });
+    for (const [n, id] of Object.entries(cur.items)) if (base.items[n] !== id) ops.push({ op: 'item', name: n, env: id });
+    for (const n of Object.keys(base.items)) if (!(n in cur.items)) ops.push({ op: 'unitem', name: n });
+    return ops;
+  }
+  // 和 apps-script.gs 的 applyOps_ 相同規則（同步途中又有變更時，在本機先疊上去）
+  function applyOpsLocal(st, ops) {
+    for (const op of ops) {
+      if (op.op === 'put') { const i = st.tx.findIndex(x => x.id === op.tx.id); if (i >= 0) st.tx[i] = op.tx; else st.tx.push(op.tx); }
+      else if (op.op === 'del') st.tx = st.tx.filter(x => x.id !== op.id);
+      else if (op.op === 'settings') { if (!st.settings || op.settings.setupAt >= st.settings.setupAt) st.settings = op.settings; }
+      else if (op.op === 'months') for (const k of Object.keys(op.months)) { if (!st.months[k] || op.setupAt >= (st.settings ? st.settings.setupAt : 0)) st.months[k] = op.months[k]; }
+      else if (op.op === 'item') st.items[op.name] = op.env;
+      else if (op.op === 'unitem') delete st.items[op.name];
+    }
+    return st;
+  }
+
+  let syncCfg = null, base = EMPTY_STATE();
+  try { syncCfg = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'); } catch {}
+  try { base = canonState(JSON.parse(localStorage.getItem(BASE_KEY) || 'null')); } catch {}
+  let syncing = false, syncAgain = false, syncTimer, syncState = { ok: null, msg: '' };
+  const pendingOps = () => syncCfg ? diffOps(base, toShape(data)).length : 0;
+  function scheduleSync(ms) {
+    if (!syncCfg) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => syncNow(false), ms === undefined ? 800 : ms);
+  }
+  async function syncNow(interactive) {
+    if (!syncCfg) return;
+    if (syncing) { syncAgain = true; return; }
+    syncing = true;
+    renderSync();
+    const sent = toShape(data), ops = diffOps(base, sent);
+    try {
+      let res;
+      try { res = await fetch(syncCfg.url, { method: 'POST', body: JSON.stringify({ key: syncCfg.key, ops }) }); }
+      catch { throw new Error('連不上試算表（沒有網路，或網址不對、部署時存取權沒選「所有人」）'); }
+      let j;
+      try { j = await res.json(); } catch { throw new Error('試算表回應看不懂（網址要是 Apps Script 部署的 …/exec）'); }
+      if (!j.ok) throw new Error(j.error || '同步失敗');
+      const S = canonState(j.state), nowShape = toShape(data);
+      let next;
+      if (stable(nowShape) !== stable(sent)) { next = fromShape(applyOpsLocal(clone(S), diffOps(sent, nowShape))); syncAgain = true; }
+      else next = fromShape(S);
+      base = S;
+      if (diffOps(base, toShape(next)).length) syncAgain = true; // 在試算表補記的列歸好信封了，要寫回去
+      const incoming = stable(toShape(next)) !== stable(nowShape);
+      if (incoming) { data = next; undoFn = null; $('#toastUndo').hidden = true; } // 別台的變更進來了：舊的「復原」不能再用
+      try { localStorage.setItem(KEY, JSON.stringify(data)); localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
+      syncState = { ok: true, msg: '已同步（' + new Date().toLocaleTimeString('zh-TW', { hour12: false }) + '）' };
+      if (incoming) { renderAll(); scheduleExcel(); }
+      if (interactive) toast(`已同步：上傳 ${ops.length} 項變更` + (incoming ? '，也收到試算表的更新' : ''));
+    } catch (e) {
+      syncState = { ok: false, msg: e.message };
+      if (interactive) toast('同步失敗：' + e.message);
+    } finally {
+      syncing = false;
+      renderSync();
+      renderHead();
+      if (syncAgain) { syncAgain = false; scheduleSync(300); }
+    }
+  }
+  function renderSync() {
+    const on = !!syncCfg;
+    $('#syConnect').textContent = on ? '重新連線' : '連線';
+    $('#syNow').hidden = $('#syOff').hidden = !on;
+    if (on && document.activeElement !== $('#syUrl')) $('#syUrl').value = syncCfg.url;
+    const st = $('#syStatus'), n = pendingOps();
+    st.className = on && syncState.ok === false ? 'warnline' : 'muted';
+    st.textContent = !on ? '還沒連線：資料只存在這台。'
+      : syncing ? '同步中…'
+      : syncState.ok === false ? `同步失敗：${syncState.msg}` + (n ? `。還有 ${n} 項變更存在這台，連上後會自動補傳。` : '')
+      : (syncState.msg || '已連線') + (n ? `，還有 ${n} 項變更待上傳` : '');
+  }
+  $('#syConnect').addEventListener('click', () => {
+    const url = $('#syUrl').value.trim(), key = $('#syKey').value;
+    if (!/^https:\/\/\S+$/.test(url)) { toast('請貼上 Apps Script 部署的網址（https://script.google.com/macros/s/…/exec）'); $('#syUrl').focus(); return; }
+    if (!key && !(syncCfg && syncCfg.url === url)) { toast('請輸入 Apps Script 裡設定的密碼'); $('#syKey').focus(); return; }
+    // 換了網址（另一份試算表）就從頭比對：這台的資料全部上傳、合併
+    if (!syncCfg || syncCfg.url !== url) base = EMPTY_STATE();
+    syncCfg = { url, key: key || syncCfg.key };
+    $('#syKey').value = '';
+    try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncCfg)); localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
+    syncState = { ok: null, msg: '' };
+    syncNow(true);
+  });
+  $('#syNow').addEventListener('click', () => syncNow(true));
+  $('#syOff').addEventListener('click', () => {
+    if (!confirm('中斷和試算表的同步？這台的資料會留著，試算表也不會被改。')) return;
+    syncCfg = null; base = EMPTY_STATE(); syncState = { ok: null, msg: '' };
+    try { localStorage.removeItem(SYNC_KEY); localStorage.removeItem(BASE_KEY); } catch {}
+    renderSync(); renderHead();
+    toast('已中斷同步');
+  });
+  $('#headSum').addEventListener('click', e => { if (e.target.closest('#syWarn')) syncNow(true); });
+  window.addEventListener('online', () => scheduleSync(0));
+  window.addEventListener('focus', () => scheduleSync(100));
+  setInterval(() => { if (!document.hidden) scheduleSync(0); }, 120000);
 
   // ---------- 設定：Excel 報表（電腦 Chrome／Edge） ----------
   // 連結一個 .xlsx 檔後，每次資料變動就把整份報表重寫進去（App 是唯一記帳的地方，Excel 只拿來看）
@@ -631,10 +761,12 @@
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkNewDay(); renderAll(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkNewDay(); renderAll(); scheduleSync(0); } });
   resetDate();
   renderAll();
   renderExcel();
+  renderSync();
+  if (syncCfg) syncNow(false);
   // 還沒設定收入 → 先到「分配」
   if (!data.income && !data.tx.length) showPage('pageSetup');
   if (location.hash === '#setup') showPage('pageSetup');

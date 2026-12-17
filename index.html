@@ -55,6 +55,7 @@ button { cursor: pointer; border: 1px solid var(--line); background: var(--card)
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; box-shadow: 0 2px 8px rgba(185,88,58,.25); }
 button.danger { color: var(--danger); }
 .muted { color: var(--muted); font-size: 14px; }
+a { color: var(--accent); font-weight: 600; }
 .warnline { color: var(--danger); font-size: 14px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 6px; border-bottom: 1px solid var(--line); }
@@ -168,6 +169,20 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
 
   <!-- 設定 -->
   <section id="pageSet" hidden>
+    <div class="card">
+      <h2>Google 試算表同步</h2>
+      <p class="muted" style="margin-top:0">手機和電腦都讀寫同一份 Google 試算表：在哪一台記帳，另一台打開就看得到；試算表裡一年一個分頁，有明細和每月總表。先照<a href="https://github.com/jamesldswang/The-Ten-Envelope-Financial-Management-Method#google-試算表同步" target="_blank" rel="noopener">設定說明</a>部署 Apps Script，再把網址和密碼填在下面（每台都要填一次，只存在這台）。</p>
+      <div class="row" style="margin-bottom:8px"><input id="syUrl" class="grow" placeholder="Apps Script 網址（https://script.google.com/macros/s/…/exec）" aria-label="Apps Script 網址" autocomplete="off"></div>
+      <div class="row">
+        <input id="syKey" class="grow" type="password" placeholder="密碼" aria-label="密碼" autocomplete="off">
+        <button class="primary" id="syConnect">連線</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span id="syStatus" class="muted grow"></span>
+        <button id="syNow" hidden>立即同步</button>
+        <button class="danger" id="syOff" hidden>中斷</button>
+      </div>
+    </div>
     <div class="card">
       <h2>記住的品項</h2>
       <p class="muted" style="margin-top:0">記帳時打的品項會記住歸在哪個信封，下次自動選好。歸錯了就在記帳時改信封，或按 ✕ 忘記它。</p>

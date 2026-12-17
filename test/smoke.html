@@ -199,8 +199,11 @@ async function run(w, d) {
       dt.items.add(new w.File([JSON.stringify(obj)], 'backup.json', { type: 'application/json' }));
       const inp = d.getElementById('importFile');
       inp.files = dt.files;
+      const before = d.getElementById('toastMsg').textContent + Math.random();
+      d.getElementById('toastMsg').textContent = '';
       inp.dispatchEvent(new w.Event('change'));
-      await sleep(100);
+      for (let i = 0; i < 50 && !d.getElementById('toastMsg').textContent; i++) await sleep(20); // 等匯入跑完（讀檔是非同步的）
+      void before;
     };
     const local = bud(), victim = local.tx[0];
     const other = JSON.parse(JSON.stringify(local));
@@ -217,12 +220,81 @@ async function run(w, d) {
     ok(m1.envelopes[0].name === '餐飲' && m1.items['公車'] === 'e2' && m1.items['貓砂'] === 'e6', '合併：用比較新的分配設定、品項合在一起');
     ok(/新增 1 筆、刪除 1 筆，分配設定用備份的/.test(d.getElementById('toastMsg').textContent), '合併提示 ' + d.getElementById('toastMsg').textContent);
     await importJson(other);
-    ok(bud().tx.length === m1.tx.length && /新增 0 筆/.test(d.getElementById('toastMsg').textContent), '同一個備份再合併一次不會重複');
+    ok(bud().tx.length === m1.tx.length && /新增 0 筆/.test(d.getElementById('toastMsg').textContent), '同一個備份再合併一次不會重複 ' + bud().tx.length + '/' + m1.tx.length + ' ' + d.getElementById('toastMsg').textContent);
     const older = JSON.parse(JSON.stringify(other)); older.setupAt = 0; older.envelopes[0].name = '舊名字';
     await importJson(older);
     ok(bud().envelopes[0].name === '餐飲' && /保留這裡的/.test(d.getElementById('toastMsg').textContent), '備份的設定比較舊就保留這裡的');
     d.getElementById('toastUndo').click();
     ok(bud().tx.length === m1.tx.length, '合併可復原');
+
+    // Google 試算表同步：用 apps-script.gs 的資料邏輯當假的伺服器
+    const gs = await (await fetch('../apps-script.gs')).text();
+    const GS = new Function(gs + '; return { applyOps_ };')();
+    const URL_ = 'https://script.google.com/macros/s/TEST/exec';
+    let store = { settings: null, months: {}, items: {}, tx: [] }, offline = false, lastOps = null, calls = 0;
+    const realFetch = w.fetch;
+    w.fetch = async (url, opt) => {
+      if (url !== URL_) return realFetch(url, opt);
+      calls++;
+      if (offline) throw new TypeError('Failed to fetch');
+      const p = JSON.parse(opt.body);
+      const reply = o => new w.Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } });
+      if (p.key !== 'pw') return reply({ ok: false, error: '密碼不正確' });
+      lastOps = p.ops;
+      GS.applyOps_(store, p.ops);
+      return reply({ ok: true, state: JSON.parse(JSON.stringify(store)) });
+    };
+    const syn = () => d.getElementById('syStatus').textContent;
+    d.querySelector('nav button[data-page=pageSet]').click();
+    set('#syUrl', URL_); set('#syKey', 'wrong');
+    d.getElementById('syConnect').click(); await sleep(200);
+    ok(/密碼不正確/.test(syn()) && /未同步/.test(d.getElementById('headSum').textContent), '密碼錯：顯示失敗 ' + syn());
+    set('#syKey', 'pw'); d.getElementById('syConnect').click(); await sleep(300);
+    ok(store.tx.length === bud().tx.length && store.tx.length > 0 && store.settings.envelopes[0].name === bud().envelopes[0].name && /已同步/.test(syn()), '連線：這台的資料全部上傳 ' + store.tx.length + ' 筆 ' + syn());
+    ok(!/未同步/.test(d.getElementById('headSum').textContent), '同步成功後標題列沒有警告');
+    d.getElementById('syNow').click(); await sleep(200);
+    ok(lastOps.length === 0, '沒變更時同步不送東西 ' + lastOps.length);
+    d.querySelector('nav button[data-page=pageBudget]').click();
+    d.getElementById('bEnv').value = 'e7'; set('#bNote', '書'); set('#bAmt', '450'); d.getElementById('bAdd').click();
+    await sleep(1300);
+    ok(store.tx.some(t => t.note === '書' && t.amount === 450 && t.env === 'e7'), '記帳後自動上傳');
+    // 另一台（或在試算表補記）：一筆信封空白要自動歸類、一筆正常、一個新品項
+    const today = bud().tx[0].date;
+    store.tx.push({ id: 'phone1', date: today, note: '加油', env: '', envName: '', amount: 500 }, { id: 'phone2', date: today, note: '電影', env: 'e5', envName: '娛樂社交', amount: 300 });
+    store.items['奶茶'] = 'e1';
+    w.dispatchEvent(new w.Event('focus')); await sleep(1200);
+    const p1 = bud().tx.find(t => t.id === 'phone1');
+    ok(p1 && p1.env === 'e2' && bud().tx.some(t => t.id === 'phone2') && bud().items['奶茶'] === 'e1', '收到另一台的紀錄和品項，信封空白的自動歸類');
+    ok(store.tx.find(t => t.id === 'phone1').env === 'e2', '自動歸好的信封寫回試算表');
+    const victim2 = bud().tx.find(t => t.id === 'phone2');
+    d.querySelector('[data-env=e5]').click(); d.querySelector(`[data-env=e5] [data-del="${victim2.id}"]`).click();
+    await sleep(1300);
+    ok(!store.tx.some(t => t.id === 'phone2'), '刪除也同步到試算表');
+    offline = true;
+    d.getElementById('bEnv').value = 'e1'; set('#bNote', '麵包'); set('#bAmt', '60'); d.getElementById('bAdd').click();
+    await sleep(1300);
+    ok(/同步失敗/.test(syn()) && /還有 2 項變更/.test(syn()) && /未同步/.test(d.getElementById('headSum').textContent), '沒網路：先存在這台並提醒 ' + syn());
+    offline = false;
+    d.getElementById('syWarn').click(); await sleep(300);
+    ok(store.tx.some(t => t.note === '麵包') && /已同步/.test(syn()), '恢復網路後補傳');
+    // 另一台比較新的分配設定 → 這台跟著換
+    store.settings = JSON.parse(JSON.stringify(store.settings)); store.settings.envelopes[1].name = '通勤'; store.settings.setupAt = Date.now();
+    GS.applyOps_(store, []);
+    d.getElementById('syNow').click(); await sleep(300);
+    ok(bud().envelopes[1].name === '通勤', '收到另一台比較新的分配設定');
+    // 這台改信封名稱 → 試算表的設定和明細的信封名稱都換掉
+    await sleep(5);
+    d.querySelector('nav button[data-page=pageSetup]').click();
+    set('[data-name=e1]', '伙食'); d.getElementById('bSaveSetup').click();
+    await sleep(1300);
+    ok(store.settings.envelopes[0].name === '伙食' && store.tx.filter(t => t.env === 'e1').every(t => t.envName === '伙食'), '改信封名稱同步到試算表');
+    w.confirm = () => true;
+    d.querySelector('nav button[data-page=pageSet]').click();
+    d.getElementById('syOff').click();
+    ok(/還沒連線/.test(syn()) && !JSON.parse(w.localStorage.getItem('envelope-budget-sync')), '中斷同步');
+    const nCalls = calls; d.getElementById('bAdd').click(); await sleep(900);
+    ok(calls === nCalls, '中斷後不再連線');
+    w.fetch = realFetch;
 
     // 清空與復原
     w.confirm = () => true;
