@@ -149,6 +149,8 @@ async function run(w, d) {
     const txList = () => d.getElementById('bTxs');
     const nThis = bud().tx.filter(t => t.date.slice(0, 7) === ym).length;
     ok(txList().querySelectorAll('.txs li').length === nThis && nThis > 0 && /咖啡豆/.test(txList().textContent) && /娛樂社交/.test(txList().textContent), '本月明細列出這個月每一筆 ' + nThis);
+    const tip5 = d.querySelector('[data-env=e5] .tip');
+    ok(tip5 && /咖啡豆/.test(tip5.textContent) && /花了/.test(tip5.textContent) && !d.querySelector('[data-env=e4] .tip'), '滑鼠移到信封：列出本月每一筆（沒紀錄的不顯示）');
     const firstDel = txList().querySelector('[data-del]'), delId = firstDel.dataset.del;
     firstDel.click();
     ok(!bud().tx.some(t => t.id === delId) && txList().querySelectorAll('.txs li').length === nThis - 1, '從本月明細刪除');

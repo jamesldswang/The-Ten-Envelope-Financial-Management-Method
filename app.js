@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.7.1';
+  const VERSION = '0.7.2';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -175,8 +175,13 @@
       if (e.id === SAVE_ENV) right = `已存 ${money(sp)} / ${money(bud)}`;
       else if (sp > bud) right = `超支 ${money(sp - bud)}`;
       else right = `剩 ${money(bud - sp)} / ${money(bud)}`;
-      const txs = openEnv === e.id ? monthStats(ym).tx.filter(t => t.env === e.id).sort((a, b) => b.date.localeCompare(a.date)) : null;
-      return `<div class="env" data-env="${e.id}">
+      const mine = monthStats(ym).tx.filter(t => t.env === e.id).sort((a, b) => b.date.localeCompare(a.date));
+      const txs = openEnv === e.id ? mine : null;
+      // 電腦滑鼠移過去：浮出這個信封本月的每一筆（展開明細時就不用）
+      const tip = !txs && mine.length ? `<div class="tip" role="tooltip"><div class="tip-h">${esc(e.name)}：${mine.length} 筆，${e.id === SAVE_ENV ? '已存' : '花了'} ${money(sp)}</div>` +
+        mine.slice(0, 12).map(t => `<div class="tip-r"><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '（沒填品項）')}</span><span>${money(t.amount)}</span></div>`).join('') +
+        (mine.length > 12 ? `<div class="muted">還有 ${mine.length - 12} 筆，點一下展開全部</div>` : '') + '</div>' : '';
+      return `<div class="env" data-env="${e.id}">${tip}
         <div class="top"><span class="grow"><b>${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(ENVS[i][2])}</span></span>
           <span class="money ${st}">${right}</span></div>
         <div class="bar ${st}"><i style="width:${pct}%"></i>${el > 0 && el < 1 && e.id !== SAVE_ENV && bud > 0 ? `<b style="left:${el * 100}%" title="本月已過 ${Math.round(el * 100)}%"></b>` : ''}</div>
