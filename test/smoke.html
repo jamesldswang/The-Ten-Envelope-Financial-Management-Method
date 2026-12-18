@@ -255,20 +255,21 @@ async function run(w, d) {
     // Google 試算表同步：用 apps-script.gs 的資料邏輯當假的伺服器
     const gs = await (await fetch('../apps-script.gs')).text();
     const GS = new Function(gs + '; return { applyOps_ };')();
-    const URL_ = 'https://script.google.com/macros/s/TEST/exec';
-    let store = { settings: null, months: {}, items: {}, tx: [] }, offline = false, people = true, lastOps = null, calls = 0;
+    const URL_ = 'https://script.google.com/macros/s/TEST/exec', URL2 = 'https://script.google.com/macros/s/OTHER/exec';
+    let store = { settings: null, months: {}, items: {}, tx: [] }, store2 = null, offline = false, people = true, lastOps = null, calls = 0;
     const realFetch = w.fetch;
     w.fetch = async (url, opt) => {
-      if (url !== URL_) return realFetch(url, opt);
+      if (url !== URL_ && url !== URL2) return realFetch(url, opt);
+      const st = url === URL2 ? store2 : store;
       calls++;
       if (offline) throw new TypeError('Failed to fetch');
       const p = JSON.parse(opt.body);
       const reply = o => new w.Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } });
       if (p.key !== 'pw') return reply({ ok: false, error: '密碼不正確' });
       lastOps = p.ops;
-      GS.applyOps_(store, p.ops);
-      if (!people) store.tx.forEach(t => { delete t.by; }); // 舊版 apps-script.gs 沒有記帳人
-      return reply({ ok: true, people, state: JSON.parse(JSON.stringify(store)) });
+      GS.applyOps_(st, p.ops);
+      if (!people) st.tx.forEach(t => { delete t.by; }); // 舊版 apps-script.gs 沒有記帳人
+      return reply({ ok: true, people, state: JSON.parse(JSON.stringify(st)) });
     };
     const syn = () => d.getElementById('syStatus').textContent;
     d.querySelector('nav button[data-page=pageSet]').click();
@@ -405,6 +406,36 @@ async function run(w, d) {
     // 空的試算表：第一台的設定照常上傳
     disconnect(); store = { settings: null, months: {}, items: {}, tx: [] }; await connect();
     ok(store.settings && store.settings.income === 77000 && Object.keys(store.months).length > 0, '空的試算表：第一台的設定照常上傳');
+
+    // 換到另一份試算表：先問，不能自己把兩家的帳混在一起
+    const el = id => d.getElementById(id), cfgUrl = () => JSON.parse(w.localStorage.getItem('envelope-budget-sync') || '{}').url;
+    const sheet2 = () => ({ settings: { income: 12000, incomes: [{ name: '別家', amount: 12000 }], envelopes: bud().envelopes.map(e => ({ ...e, amount: 1200 })), setupAt: 5 }, months: {}, items: {}, tx: [{ id: 'family2', date: ym + '-02', note: '別家的帳', env: 'e1', envName: bud().envelopes[0].name, amount: 11, by: '' }] });
+    const connect2 = async (key = 'pw') => { set('#syUrl', URL2); set('#syKey', key); el('syConnect').click(); await sleep(400); };
+    store2 = sheet2();
+    let s1 = JSON.stringify(store), s2 = JSON.stringify(store2), mine = JSON.stringify(bud());
+    const nMine = bud().tx.length;
+    await connect2('wrong');
+    ok(el('sySwitch').hidden && cfgUrl() === URL_ && /密碼不正確.*原本的試算表/.test(el('toastMsg').textContent), '換試算表連不上：維持原本的連線');
+    await connect2();
+    ok(!el('sySwitch').hidden && el('sySwitchMsg').textContent.includes(nMine + ' 筆') && cfgUrl() === URL_ && JSON.stringify(store2) === s2 && JSON.stringify(bud()) === mine, '換試算表：先問，還沒動到任何一邊');
+    el('sySwitchNo').click();
+    ok(el('sySwitch').hidden && el('syUrl').value === URL_, '取消：網址改回原本的');
+    await connect2(); w.confirm = () => false; el('sySwitchNew').click(); await sleep(100);
+    ok(JSON.stringify(bud()) === mine && cfgUrl() === URL_, '確認時按取消：什麼都不變');
+    w.confirm = () => true; el('sySwitchNew').click(); await sleep(1300);
+    ok(bud().tx.length === 1 && bud().tx[0].id === 'family2' && bud().income === 12000 && cfgUrl() === URL2, '換成那一份：這台只剩那份的帳和分配');
+    ok(JSON.stringify(store) === s1 && store2.tx.length === 1 && store2.settings.income === 12000, '換成那一份：兩份試算表都沒有混到');
+    ok(el('toastUndo').hidden, '換成那一份：不能按復原把舊帳帶進來');
+    // 中斷之後再連另一份也要問；選合併就合在一起
+    disconnect(); await connect();
+    ok(!el('sySwitch').hidden && !cfgUrl(), '中斷後連另一份也會問');
+    el('sySwitchMerge').click(); await sleep(500);
+    ok(el('sySwitch').hidden && cfgUrl() === URL_ && store.tx.some(t => t.id === 'family2') && bud().tx.length === nMine + 1 && store.settings.income === 77000, '合併：兩邊的帳合在一起');
+    disconnect(); await connect();
+    ok(el('sySwitch').hidden && cfgUrl() === URL_, '重連同一份不用問');
+    disconnect(); store2 = sheet2(); freshDevice(); await connect2();
+    ok(el('sySwitch').hidden && cfgUrl() === URL2 && bud().tx.length === 1, '這台沒有帳就直接連');
+
     disconnect();
     ok(joinHint() && joinHint().hidden, '已經設定過的裝置不提示');
     w.fetch = realFetch;

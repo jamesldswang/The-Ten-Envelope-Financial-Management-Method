@@ -11,7 +11,7 @@
 // 之後改了這個檔案，要「部署 → 管理部署作業 → 編輯 → 版本：新版本」才會生效。
 //
 // 試算表內容：
-// - 一年一個分頁（例如「2026」）：左邊是明細（日期、品項、信封、金額、記帳人），右邊是每月的收入、預算、花費、剩餘
+// - 一年一個分頁（例如「2026」）：左邊是明細（日期、品項、信封、金額、記帳人），右邊是每月的收入、預算、花費、剩餘、每人花費
 //   可以直接在明細往下補記或修改（日期、品項、信封、金額、記帳人），App 下次同步會讀進來；E 欄（隱藏）是編號，不要改
 // - 「設定」分頁：信封、每月分配、收入、記住的品項（只供查看，請在 App 裡改）
 // - 「_app」分頁（隱藏）：App 用的設定資料，不要改
@@ -292,6 +292,27 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
     line(e.id === SAVE_ENV ? e.name + "（還差）" : e.name, function (i) { return plans[i] ? "=" + col(i) + (budFirst + k) + "-" + col(i) + (spFirst + k) : ""; });
   });
   const leftRow = line("本月還能花", function (i) { return plans[i] ? "=" + col(i) + budSpend + "-" + col(i) + spSpend : ""; }, "sub");
+
+  // 每人花費：這一年出現過的記帳人各一列（SUMIFS 不分大小寫，所以 Amy 和 amy 算同一人）；都沒填名字就不顯示
+  const people = [];
+  list.forEach(function (t) {
+    const n = t.by || "";
+    if (n && !people.some(function (x) { return x.toLowerCase() === n.toLowerCase(); })) people.push(n);
+  });
+  if (people.length) {
+    const inMonth = function (i) {
+      return '$C$4:$C,"<>"&$H$' + (spFirst + envs.length - 1) + ',$A$4:$A,">="&DATE(' + y + "," + (i + 1) + ',1),$A$4:$A,"<"&DATE(' + y + "," + (i + 2) + ",1)";
+    };
+    r++;
+    header("每人花費（不含儲蓄）");
+    const pFirst = r;
+    people.forEach(function (n, k) {
+      line(n, function (i) { return plans[i] ? "=SUMIFS($D$4:$D,$F$4:$F,$H" + (pFirst + k) + "," + inMonth(i) + ")" : ""; });
+    });
+    if (list.some(function (t) { return !t.by && t.env !== SAVE_ENV; })) {
+      line("（沒填名字）", function (i) { return plans[i] ? "=SUMIFS($D$4:$D," + inMonth(i) + ")-SUM(" + col(i) + pFirst + ":" + col(i) + (pFirst + people.length - 1) + ")" : ""; });
+    }
+  }
 
   // 寫進去：先把整塊值／公式組好一次寫入
   const lastRow = r;

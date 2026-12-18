@@ -29,6 +29,18 @@ assert.equal(g[[labels[0],mc]],10);
 assert(g[[labels[1],mc]].startsWith('=SUMIFS($D$4:$D,$C$4:$C,$H'+labels[1]+','));
 assert.equal(g[[labels[2],mc]],`=${L}${labels[0]}-${L}${labels[1]}`);
 assert.equal(g[[labels[0],21]],`=SUM(I${labels[0]}:T${labels[0]})`);
+// 每人花費：有名字的各一列、沒填名字的用全部減掉有名字的；儲蓄不算
+const rowOf=(g,s)=>{const k=Object.keys(g).find(k=>k.endsWith(',8')&&g[k]===s);return k&&+k.split(',')[0]};
+const save=labels[1]+9,mon=+ym.slice(5),cond=`$C$4:$C,"<>"&$H$${save},$A$4:$A,">="&DATE(${Y},${mon},1),$A$4:$A,"<"&DATE(${Y},${mon+1},1)`;
+const pr=rowOf(g,'爸爸');assert.equal(g[[save,8]],'信封10');assert.equal(rowOf(g,'每人花費（不含儲蓄）'),pr-1);
+assert.equal(g[[pr,mc]],`=SUMIFS($D$4:$D,$F$4:$F,$H${pr},${cond})`);
+assert.equal(rowOf(g,'（沒填名字）'),pr+1);assert.equal(g[[pr+1,mc]],`=SUMIFS($D$4:$D,${cond})-SUM(${L}${pr}:${L}${pr})`);
+assert.equal(g[[pr,21]],`=SUM(I${pr}:T${pr})`);
+assert.equal(rowOf(g,'儲蓄那一列：預算是目標，花費是已存，剩餘是還差多少（0 或負數＝達標）。'),pr+2);
+const sheetOf=txs=>{const s=mk(),a=st0();N.applyOps_(a,txs);N.writeState_(s,a);return s.getSheetByName(Y).g};
+assert.equal(rowOf(sheetOf([tx('x')]),'每人花費（不含儲蓄）'),undefined);      // 都沒名字：不顯示
+const g2=sheetOf([tx('x','Amy'),tx('y','amy'),tx('z','媽媽')]);                // 大小寫算同一人
+assert(rowOf(g2,'Amy')&&rowOf(g2,'媽媽'));assert.equal(rowOf(g2,'amy'),undefined);assert.equal(rowOf(g2,'（沒填名字）'),undefined);
 // 在試算表手動補記的一列
 Object.assign(g,{'6,1':new Date(+Y,0,9),'6,2':'手動','6,3':'信封2','6,4':50,'6,5':'','6,6':'媽媽'});
 r=N.readState_(ss);const m=r.tx.find(t=>t.note==='手動');assert(m.by==='媽媽'&&m.env==='e2'&&m.id&&r.dirty);

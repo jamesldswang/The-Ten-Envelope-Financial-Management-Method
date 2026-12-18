@@ -231,6 +231,16 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
         <button id="syNow" hidden>立即同步</button>
         <button class="danger" id="syOff" hidden>中斷</button>
       </div>
+      <div id="sySwitch" role="alert" hidden style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+        <b id="sySwitchMsg"></b>
+        <p class="muted"><b>合併</b>：這台的帳全部傳過去，兩邊合在一起。同一家人、或同一份試算表換了網址，選這個。<br><b>換成那一份</b>：清掉這台的帳，只用那份試算表的；原本的試算表不會被改。換成別家的帳、或測試用，選這個，建議先存備份。</p>
+        <div class="row">
+          <button id="sySwitchMerge">合併</button>
+          <button class="danger" id="sySwitchNew">換成那一份</button>
+          <button id="sySwitchSave">儲存備份到…</button>
+          <button id="sySwitchNo">取消</button>
+        </div>
+      </div>
     </div>
     <div class="card">
       <h2>記住的品項</h2>

@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.9.0';
+  const VERSION = '0.9.1';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -744,6 +744,10 @@
   let syncCfg = null, base = EMPTY_STATE();
   try { syncCfg = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'); } catch {}
   try { base = canonState(JSON.parse(localStorage.getItem(BASE_KEY) || 'null')); } catch {}
+  // 這台的帳上次成功同步的是哪一份試算表（中斷後也留著）：換成另一份時要先問，免得兩家的帳混在一起
+  const LAST_KEY = 'envelope-budget-last';
+  let lastUrl = '';
+  try { lastUrl = localStorage.getItem(LAST_KEY) || (syncCfg && base.settings ? syncCfg.url : ''); } catch {}
   let syncing = false, syncAgain = false, syncTimer, syncState = { ok: null, msg: '' };
   const pendingOps = () => syncCfg ? diffOps(base, toShape(data)).length : 0;
   function scheduleSync(ms) {
@@ -751,9 +755,9 @@
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => syncNow(false), ms === undefined ? 800 : ms);
   }
-  async function callSheet(ops) {
+  async function callSheet(ops, cfg = syncCfg) {
     let res, j;
-    try { res = await fetch(syncCfg.url, { method: 'POST', body: JSON.stringify({ key: syncCfg.key, ops }) }); }
+    try { res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, ops }) }); }
     catch { throw new Error('連不上試算表（沒有網路，或網址不對、部署時存取權沒選「所有人」）'); }
     try { j = await res.json(); } catch { throw new Error('試算表回應看不懂（網址要是 Apps Script 部署的 …/exec）'); }
     if (!j.ok) throw new Error(j.error || '同步失敗');
@@ -764,6 +768,7 @@
     if (syncing) { syncAgain = true; return; }
     syncing = true;
     renderSync();
+    const url = syncCfg.url;
     const sent = toShape(data), first = !base.settings;
     let ops = diffOps(base, sent);
     try {
@@ -787,10 +792,11 @@
       const replaced = joined && nowShape.settings.setupAt > 0 && stable(nowShape.settings) !== stable(S.settings);
       if (joined) setupDirty = false; // 分配頁打到一半的也換成家裡的，免得之後按儲存又蓋掉
       base = S;
+      lastUrl = url;
       if (diffOps(base, toShape(next)).length) syncAgain = true; // 在試算表補記的列歸好信封了，要寫回去
       const incoming = stable(toShape(next)) !== stable(nowShape);
       if (incoming) { data = next; undoFn = null; $('#toastUndo').hidden = true; } // 別台的變更進來了：舊的「復原」不能再用
-      try { localStorage.setItem(KEY, JSON.stringify(data)); localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
+      try { localStorage.setItem(KEY, JSON.stringify(data)); localStorage.setItem(BASE_KEY, JSON.stringify(base)); localStorage.setItem(LAST_KEY, lastUrl); } catch {}
       syncState = { ok: true, msg: '已同步（' + new Date().toLocaleTimeString('zh-TW', { hour12: false }) + '）' + (replaced ? '。這台原本的分配沒有上傳，已改用試算表裡的' : '') };
       if (incoming || joined) renderAll();
       if (interactive) toast(replaced ? '已連線，分配改用試算表裡的設定' : `已同步：上傳 ${ops.length} 項變更` + (incoming ? '，也收到試算表的更新' : ''));
@@ -818,17 +824,56 @@
       : (syncState.msg || '已連線') + (n ? `，還有 ${n} 項變更待上傳` : '') +
         (syncState.ok && me && !base.people ? '。試算表的程式是舊版，記帳人的名字還不會同步，請照設定說明更新 Apps Script。' : '');
   }
-  $('#syConnect').addEventListener('click', () => {
-    const url = $('#syUrl').value.trim(), key = $('#syKey').value;
-    if (!/^https:\/\/\S+$/.test(url)) { toast('請貼上 Apps Script 部署的網址（https://script.google.com/macros/s/…/exec）'); $('#syUrl').focus(); return; }
-    if (!key && !(syncCfg && syncCfg.url === url)) { toast('請輸入 Apps Script 裡設定的密碼'); $('#syKey').focus(); return; }
+  let switchTo = null; // 等使用者選「合併」或「換成那一份」的試算表 { url, key }
+  function closeSwitch() { switchTo = null; $('#sySwitch').hidden = true; }
+  function connectTo(url, key) {
     // 換了網址（另一份試算表）就從頭比對：這台的資料全部上傳、合併
     if (!syncCfg || syncCfg.url !== url) base = EMPTY_STATE();
-    syncCfg = { url, key: key || syncCfg.key };
+    syncCfg = { url, key };
+    closeSwitch();
     $('#syKey').value = '';
     try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncCfg)); localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
     syncState = { ok: null, msg: '' };
     syncNow(true);
+  }
+  const syncBusy = () => { if (syncing) toast('正在同步，請等幾秒再按一次'); return syncing; };
+  $('#syConnect').addEventListener('click', async () => {
+    const url = $('#syUrl').value.trim(), key = $('#syKey').value;
+    if (!/^https:\/\/\S+$/.test(url)) { toast('請貼上 Apps Script 部署的網址（https://script.google.com/macros/s/…/exec）'); $('#syUrl').focus(); return; }
+    if (!key && !(syncCfg && syncCfg.url === url)) { toast('請輸入 Apps Script 裡設定的密碼'); $('#syKey').focus(); return; }
+    if (syncBusy()) return;
+    closeSwitch();
+    const cfg = { url, key: key || syncCfg.key };
+    const hasData = data.tx.length || data.income || data.setupAt;
+    if (!lastUrl || lastUrl === url || !hasData) { connectTo(cfg.url, cfg.key); return; }
+    // 這台有帳，而且同步過另一份試算表：先只讀不寫，確定連得上再問；選好之前維持原本的連線
+    $('#syConnect').disabled = true;
+    try {
+      const S = await callSheet([], cfg);
+      if ($('#syUrl').value.trim() !== url) return; // 等的時候又改了網址
+      switchTo = cfg;
+      $('#sySwitchMsg').textContent = `這台有 ${data.tx.length} 筆紀錄，是和另一份試算表同步的；你要連的這份有 ${S.tx.length} 筆。要怎麼處理？`;
+      $('#sySwitch').hidden = false;
+      $('#sySwitch').scrollIntoView({ block: 'nearest' });
+    } catch (e) { toast('連線失敗：' + e.message + (syncCfg ? '。還是連著原本的試算表' : '')); }
+    finally { $('#syConnect').disabled = false; }
+  });
+  $('#syUrl').addEventListener('input', closeSwitch);
+  $('#sySwitchNo').addEventListener('click', () => { closeSwitch(); $('#syKey').value = ''; $('#syUrl').value = syncCfg ? syncCfg.url : ''; });
+  $('#sySwitchSave').addEventListener('click', () => $('#saveBtn').click());
+  $('#sySwitchMerge').addEventListener('click', () => { if (switchTo && !syncBusy()) connectTo(switchTo.url, switchTo.key); });
+  $('#sySwitchNew').addEventListener('click', () => {
+    if (!switchTo || syncBusy()) return;
+    const n = syncCfg && syncCfg.url === lastUrl ? pendingOps() : 0;
+    if (!confirm(`清掉這台的 ${data.tx.length} 筆紀錄和分配，換成另一份試算表的？這一步不能復原。` +
+      (n ? `\n注意：還有 ${n} 項變更沒傳到原本的試算表，會不見。` : '') + '\n原本的試算表不會被改。')) return;
+    const { url, key } = switchTo;
+    syncCfg = null; // 先離開原本的試算表，清空才不會同步過去
+    setupDirty = false; undoFn = null; $('#toastUndo').hidden = true;
+    data = normBudget(null);
+    try { localStorage.removeItem(SYNC_KEY); localStorage.removeItem(BASE_KEY); } catch {}
+    save();
+    connectTo(url, key);
   });
   $('#setupJoinBtn').addEventListener('click', () => { showPage('pageSet'); $('#syUrl').focus(); });
   $('#syNow').addEventListener('click', () => syncNow(true));
