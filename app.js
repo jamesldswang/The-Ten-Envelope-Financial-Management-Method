@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.10.0';
+  const VERSION = '0.11.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -138,6 +138,7 @@
   let toastTimer, undoFn = null;
   function toast(msg, undo) {
     $('#toastMsg').textContent = msg;
+    $('#toastSync').hidden = true;
     undoFn = undo || null;
     $('#toastUndo').hidden = !undo;
     $('#toast').classList.add('show');
@@ -227,7 +228,7 @@
         (plan.income > alloc ? `<span>未分配 <b>${money(plan.income - alloc)}</b></span>` : '')
       : '<span>還沒設定收入，先到「分配」把收入分進信封</span>';
 
-    $('#bEnvs').innerHTML = '<h2>信封</h2>' + monthEnvs(plan, spent).map(e => {
+    $('#bEnvs').innerHTML = '<h2>信封 <span class="muted" style="font-weight:normal;font-size:13px">點一下看明細，長按看圓餅圖</span></h2>' + monthEnvs(plan, spent).map(e => {
       const bud = plan.alloc[e.id] || 0, sp = spent[e.id], st = envState(e.id, bud, sp, el);
       const pct = bud > 0 ? Math.min(100, sp / bud * 100) : (sp > 0 ? 100 : 0);
       let right;
@@ -241,7 +242,7 @@
         mine.slice(0, 12).map(t => `<div class="tip-r"><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '（沒填品項）')}</span>${byTag(t)}<span>${money(t.amount)}</span></div>`).join('') +
         (mine.length > 12 ? `<div class="muted">還有 ${mine.length - 12} 筆，點一下展開全部</div>` : '') + '</div>' : '';
       return `<div class="env" data-env="${e.id}">${tip}
-        <div class="top"><span class="grow"><b>${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(envHint(e))}</span></span>
+        <div class="top"><span class="grow"><b data-pie tabindex="0" role="button" aria-label="${esc(e.name)} 圓餅圖">${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(envHint(e))}</span></span>
           <span class="money ${st}">${right}</span></div>
         <div class="bar ${st}"><i style="width:${pct}%"></i>${el > 0 && el < 1 && !isSave(e.id) && bud > 0 ? `<b style="left:${el * 100}%" title="本月已過 ${Math.round(el * 100)}%"></b>` : ''}</div>
         ${txs ? `<ul class="txs">${txs.length ? txs.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '')}</span>${byTag(t)}<span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('') : '<li class="muted">這個月還沒有紀錄</li>'}</ul>` : ''}
@@ -311,6 +312,7 @@
     renderItems();
     renderSync();
     renderMe();
+    renderPie();
     if (!setupDirty) renderSetup();
   }
 
@@ -362,6 +364,7 @@
     });
     $('#bAmt').value = ''; $('#bNote').value = ''; $('#bAuto').textContent = ''; envPicked = false;
     renderWarn();
+    syncAdded();
   });
 
   // ---------- 用說的記帳（解析在 voice.js） ----------
@@ -437,6 +440,7 @@
       });
     });
     vClear();
+    syncAdded();
   });
   function vClear() { $('#vText').value = ''; vEdits = {}; vParse(); }
   $('#vClear').addEventListener('click', () => { micStop(); vClear(); });
@@ -519,6 +523,93 @@
     if (shownEnvs().some(e => e.id === row.dataset.env)) $('#bEnv').value = row.dataset.env;
     renderBudget();
   });
+
+  // ---------- 圓餅圖（長按信封名稱或月份） ----------
+  let pieOf = null; // 正在看的：{ ym, env }，env 是空的就是整個月
+  // 每一塊：{ k, name, v, color }；回傳 SVG。太小的不標字，下面的清單都有
+  function pieSvg(parts, label) {
+    const sum = parts.reduce((s, p) => s + p.v, 0), R = 88, at = (a, r) => [170 + r * Math.sin(a), 120 - r * Math.cos(a)].map(n => n.toFixed(2));
+    let a = 0, shapes = '', texts = '';
+    for (const p of parts) {
+      const f = p.v / sum, b = a + f * 2 * Math.PI, fill = `data-k="${p.k}" style="fill:${p.color}"`;
+      shapes += f > 0.9999 ? `<circle cx="170" cy="120" r="${R}" ${fill}/>` : `<path d="M170 120L${at(a, R)}A${R} ${R} 0 ${f > 0.5 ? 1 : 0} 1 ${at(b, R)}Z" ${fill}/>`;
+      if (f >= 0.08 && f <= 0.9999) {
+        const m = (a + b) / 2, [x, y] = at(m, R + 10), sx = Math.sin(m), nm = [...p.name];
+        texts += `<text x="${x}" y="${y}" text-anchor="${sx > 0.25 ? 'start' : sx < -0.25 ? 'end' : 'middle'}" dominant-baseline="middle">${esc(nm.length > 4 ? nm.slice(0, 4).join('') + '…' : p.name)}</text>`;
+      }
+      a = b;
+    }
+    return `<svg viewBox="0 0 340 240" role="img" aria-label="${esc(label)}">${shapes}${texts}</svg>`;
+  }
+  const pct = (v, sum) => { const n = v / sum * 100; return n > 0 && n < 1 ? '不到 1%' : Math.round(n) + '%'; };
+  function pieTable(parts, sum) {
+    return `<table>${parts.map(p => `<tr data-k="${p.k}"><td><span class="sw" style="background:${p.color}"></span>${esc(p.name)}</td><td class="num">${money(p.v)}</td><td class="num">${pct(p.v, sum)}</td></tr>`).join('')}</table>`;
+  }
+  function envPie(ym, e) {
+    const { plan, spent } = monthStats(ym), bud = plan.alloc[e.id] || 0, sp = spent[e.id] || 0, save = isSave(e.id), over = sp > bud;
+    const used = Math.max(0, sp), st = envState(e.id, bud, sp, monthElapsed(ym));
+    const parts = [
+      { k: 'used', name: save ? '已存' : over && bud > 0 ? '預算內' : '花費', v: over && !save && bud > 0 ? bud : used, color: save ? 'var(--save)' : over && !bud ? 'var(--danger)' : st === 'warn' ? 'var(--warn)' : 'var(--ok)' },
+      over ? { k: 'over', name: '超支', v: save || !bud ? 0 : sp - bud, color: 'var(--danger)' } : { k: 'left', name: save ? '還差' : '剩餘', v: bud - used, color: 'var(--line)' },
+    ].filter(p => p.v > 0);
+    const sum = parts.reduce((s, p) => s + p.v, 0);
+    const left = save ? (sp >= bud ? '達標' : `還差 <b>${money(bud - sp)}</b>`) : over ? `超支 <b style="color:var(--danger)">${money(sp - bud)}</b>` : `剩 <b>${money(bud - sp)}</b>`;
+    return { title: `${e.name}：${ymLabel(ym)}`, html: `<div class="bsum"><span>${save ? '目標' : '預算'} <b>${money(bud)}</b></span><span>${save ? '已存' : '花費'} <b>${money(sp)}</b></span><span>${left}</span></div>` +
+      (sum ? pieSvg(parts, parts.map(p => `${p.name} ${money(p.v)}`).join('、')) + pieTable(parts, sum) : '<p class="muted">這個月沒有預算，也還沒有紀錄。</p>') };
+  }
+  function monthPie(ym) {
+    const { plan, spent } = monthStats(ym), ids = spendIds();
+    const bud = ids.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = ids.reduce((s, id) => s + spent[id], 0);
+    const saved = data.envelopes.reduce((s, e) => s + (isSave(e.id) ? spent[e.id] : 0), 0);
+    // 超過 8 個有花費的信封：最小的幾個合成「其他」，顏色不重複使用
+    const all = ids.map((id, i) => ({ k: id, i, name: envName(id), v: spent[id] })).filter(p => p.v > 0).sort((a, b) => b.v - a.v);
+    const own = all.slice(0, all.length > 8 ? 7 : 8), rest = all.slice(own.length), taken = new Set();
+    // 每個信封有固定的顏色，被佔用才換下一個
+    own.slice().sort((a, b) => a.i - b.i).forEach(p => { let c = p.i % 8; while (taken.has(c)) c = (c + 1) % 8; taken.add(c); p.c = c; p.color = `var(--c${c + 1})`; });
+    const parts = own.slice().sort((a, b) => a.c - b.c); // 照顏色順序排，相鄰的最好分辨
+    if (rest.length) { const o = { k: 'rest', name: `其他（${rest.map(p => p.name).join('、')}）`, v: rest.reduce((s, p) => s + p.v, 0), color: 'var(--muted)' }; parts.push(o); own.push(o); }
+    const sum = own.reduce((s, p) => s + p.v, 0);
+    return { title: `${ymLabel(ym)}花費`, html: `<div class="bsum"><span>預算 <b>${money(bud)}</b></span><span>花費 <b>${money(used)}</b></span><span>${used > bud ? `超支 <b style="color:var(--danger)">${money(used - bud)}</b>` : `剩 <b>${money(bud - used)}</b>`}</span></div>` +
+      (sum ? pieSvg(parts, own.map(p => `${p.name} ${money(p.v)}`).join('、')) + pieTable(own, sum) : '<p class="muted">這個月還沒有花費。</p>') +
+      (saved ? `<p class="muted" style="margin-bottom:0">另外存了 ${money(saved)}，不算花費。</p>` : '') };
+  }
+  function renderPie() {
+    if (!pieOf) return;
+    const e = pieOf.env && data.envelopes.find(x => x.id === pieOf.env);
+    if (pieOf.env && !e) { $('#pie').close(); return; }
+    const { title, html } = e ? envPie(pieOf.ym, e) : monthPie(pieOf.ym);
+    $('#pie').innerHTML = `<div class="row"><h2 id="pieTitle" class="grow">${esc(title)}</h2><button id="pieClose">關閉</button></div>${html}`;
+  }
+  function openPie(env) { pieOf = { ym: viewYm, env }; renderPie(); if (!$('#pie').open) $('#pie').showModal(); }
+  $('#pie').addEventListener('close', () => { pieOf = null; });
+  // 按關閉，或點視窗外面（要在外面按下才算，長按放開手指時才不會馬上關掉）
+  let pieOut = false;
+  $('#pie').addEventListener('pointerdown', e => { const r = $('#pie').getBoundingClientRect(); pieOut = e.target.id === 'pie' && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); });
+  $('#pie').addEventListener('click', e => { if (e.target.id === 'pieClose' || (e.target.id === 'pie' && pieOut)) $('#pie').close(); pieOut = false; });
+  // 點（或滑鼠移到）一塊或清單的一列：其他的變淡
+  const pieFocus = e => { const t = e.target.closest('[data-k]'), k = t && t.dataset.k; $('#pie').querySelectorAll('[data-k]').forEach(x => x.classList.toggle('dim', !!k && x.dataset.k !== k)); };
+  $('#pie').addEventListener('pointerover', pieFocus);
+  $('#pie').addEventListener('click', pieFocus);
+  $('#pie').addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') pieFocus({ target: $('#pie') }); });
+  // 長按半秒；手指移動（捲動）就取消。開了圖以後，放開手指的那一下不算點擊
+  function onLongPress(box, pick) {
+    let timer, x, y, fired = false, touch = false;
+    const stop = () => clearTimeout(timer);
+    box.addEventListener('pointerdown', e => {
+      stop(); fired = false; touch = e.pointerType !== 'mouse';
+      const hit = e.button === 0 && pick(e.target);
+      if (!hit) return;
+      x = e.clientX; y = e.clientY;
+      timer = setTimeout(() => { fired = true; openPie(hit.env); }, 500);
+    });
+    box.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => box.addEventListener(n, stop));
+    box.addEventListener('contextmenu', e => { if (touch && pick(e.target)) e.preventDefault(); });
+    box.addEventListener('click', e => { if (fired) { fired = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+    box.addEventListener('keydown', e => { const hit = (e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-pie], #bMonth') && pick(e.target); if (hit) { e.preventDefault(); openPie(hit.env); } });
+  }
+  onLongPress($('#bMonth'), () => ({ env: null }));
+  onLongPress($('#bEnvs'), t => { const row = t.closest('.top, .bar') && t.closest('.env'); return row && { env: row.dataset.env }; });
 
   // ---------- 分配 ----------
   let draftEnvs = []; // 分配頁正在編輯的信封，按「儲存」才寫進 data
@@ -868,6 +959,16 @@
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => syncNow(false), ms === undefined ? 800 : ms);
   }
+  // 按「記帳」：馬上同步，結果接在「記了多少」的提示後面
+  let showSync = false;
+  function syncAdded() {
+    if (!syncCfg) return;
+    clearTimeout(syncTimer);
+    showSync = true;
+    $('#toastSync').textContent = '同步中…';
+    $('#toastSync').hidden = false;
+    syncNow(false);
+  }
   async function callSheet(ops, cfg = syncCfg) {
     let res, j;
     try { res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, ops, envs: true }) }); }
@@ -920,6 +1021,8 @@
       syncing = false;
       renderSync();
       renderHead();
+      if (showSync && !$('#toastSync').hidden && !(syncAgain && syncState.ok)) $('#toastSync').textContent = syncState.ok ? '✓ 已同步' : '⚠ 還沒同步，連上後自動補傳';
+      if (!syncAgain) showSync = false;
       if (syncAgain) { syncAgain = false; scheduleSync(300); }
     }
   }

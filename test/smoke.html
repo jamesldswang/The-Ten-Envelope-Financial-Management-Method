@@ -483,6 +483,38 @@ async function run(w, d) {
     ok([...d.querySelectorAll('[data-amt]')].reduce((s, i) => s + +i.value, 0) === 12000 && d.querySelector(amtOf(tId)).value === '2600', '建議比例會扣掉自己新增的');
     set('[data-name=e2]', '旅遊'); el('bSaveSetup').click(); ok(/同名/.test(msg()) && own('旅遊').id === tId && !bud().envelopes.some(e => e.id === 'e2' && e.name === '旅遊'), '改成同名不給存 ' + msg());
     page('pageBudget'); el('bNext').click(); el('bPrev').click();
+    // 長按看圓餅圖
+    const pie = el('pie'), P = (t, n, o = {}) => t.dispatchEvent(new w.PointerEvent(n, { bubbles: true, cancelable: true, pointerType: 'touch', button: 0, clientX: 50, clientY: 50, ...o }));
+    const hold = async (t, move) => { P(t, 'pointerdown'); if (move) P(t, 'pointermove', { clientY: 90 }); await sleep(650); P(t, 'pointerup'); t.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true })); };
+    const nameOf = id => d.querySelector(`#bEnvs [data-env="${id}"] .top b`);
+    await hold(nameOf(tId), true); ok(!pie.open, '手指移動是捲動，不開圖');
+    d.querySelector('#bEnvs h2').scrollIntoView();
+    if (d.querySelector('#bEnvs .txs')) d.querySelector('#bEnvs .txs').closest('.env').querySelector('.top').click();
+    await hold(nameOf(tId));
+    ok(pie.open && /旅遊/.test(el('pieTitle').textContent) && /預算 \$2,600/.test(pie.textContent) && /花費 \$2,500/.test(pie.textContent) && pie.querySelectorAll('svg path').length === 2, '長按信封：預算與花費圓餅圖 ' + pie.textContent);
+    ok(!d.querySelector('#bEnvs .txs'), '長按放開不會順便展開明細');
+    el('pieClose').click(); ok(!pie.open, '關閉圓餅圖');
+    await hold(nameOf(iId)); ok(/目標.*已存 \$1,500.*還差/.test(pie.textContent), '存錢型：已存和還差'); el('pieClose').click();
+    await hold(el('bMonth'));
+    const tot = [...pie.querySelectorAll('tr[data-k]')].map(x => +x.cells[1].textContent.replace(/[$,]/g, '')).reduce((a, b) => a + b, 0);
+    ok(pie.open && pie.querySelectorAll('tr[data-k]').length === 2 && tot === 2511 && /另外存了 \$1,500/.test(pie.textContent), '長按月份：各信封花費，存錢不算 ' + tot);
+    pie.querySelector('svg [data-k]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); ok(pie.querySelectorAll('svg .dim').length === 1, '點一塊，其他變淡');
+    el('pieClose').click();
+    const t0 = JSON.stringify(bud());
+    // 每個信封都有花費：最多 8 塊，金額不能少
+    for (let i = 1; i <= 9; i++) { el('bEnv').value = 'e' + i; set('#bAmt', String(i * 100)); el('bAdd').click(); }
+    await sleep(900); await hold(el('bMonth'));
+    ok(pie.querySelectorAll('svg path').length === 8 && /其他（/.test(pie.textContent) && new Set([...pie.querySelectorAll('svg path')].map(x => x.style.fill)).size === 8, '超過 8 個信封：小的合成其他，顏色不重複');
+    el('pieClose').click();
+    // 按記帳馬上同步：不用等
+    set('#bAmt', '5'); const c0 = calls; el('bAdd').click();
+    ok(calls === c0 + 1 && el('toastSync').textContent === '同步中…', '按記帳立刻送出同步'); await sleep(400);
+    ok(/已同步/.test(el('toastSync').textContent) && store2.tx.some(t => t.amount === 5), '提示顯示已同步');
+    offline = true; set('#bAmt', '6'); el('bAdd').click(); await sleep(200);
+    ok(/還沒同步/.test(el('toastSync').textContent) && bud().tx.some(t => t.amount === 6), '沒網路：照樣記，提示還沒同步'); offline = false;
+    el('bPrev').click(); el('bPrev').click(); el('bPrev').click(); await hold(el('bMonth')); ok(/還沒有花費/.test(pie.textContent), '沒花費的月份'); el('pieClose').click();
+    el('bNext').click(); el('bNext').click(); el('bNext').click();
+
     // 新裝置自己新增信封、記了帳才連線：家裡的分配不變，信封和帳都帶過去
     disconnect(); freshDevice(); store2 = sheet2();
     page('pageSetup'); addEnv('露營', 'spend'); const cId = own('露營') ? '' : d.querySelectorAll('#bSetupTable [data-row]')[9].dataset.row;
