@@ -530,6 +530,20 @@ async function run(w, d) {
     el('bPrev').click(); el('bPrev').click(); el('bPrev').click(); await hold(el('bMonth')); ok(/還沒有花費/.test(pie.textContent), '沒花費的月份'); el('pieClose').click();
     el('bNext').click(); el('bNext').click(); el('bNext').click();
 
+    // 清空全部：連著試算表時先選範圍
+    const nAll = bud().tx.length;
+    el('wipeBtn').click();
+    ok(!el('wipeBox').hidden && el('wipeAll').disabled && bud().tx.length === nAll, '清空：連著試算表先問，還沒清');
+    set('#wipeWord', '清'); ok(el('wipeAll').disabled, '沒打「清空」不能按');
+    el('wipeNo').click(); ok(el('wipeBox').hidden && bud().tx.length === nAll, '清空：取消');
+    el('syNow').click(); await sleep(400); const synced = JSON.stringify(store2);
+    el('wipeBtn').click(); el('wipeLocal').click(); await sleep(1200);
+    ok(bud().tx.length === 0 && !cfgUrl() && el('wipeBox').hidden && JSON.stringify(store2) === synced && store2.tx.length >= nAll, '只清這台：試算表沒動');
+    await connect2(); ok(bud().tx.length === store2.tx.length && store2.tx.length >= nAll && own('旅遊'), '重新連線就抓回來');
+    el('wipeBtn').click(); set('#wipeWord', '清空'); ok(!el('wipeAll').disabled, '打「清空」才能按');
+    el('wipeAll').click(); await sleep(1300);
+    ok(bud().tx.length === 0 && store2.tx.length === 0 && bud().income === 12000, '連試算表一起清：帳都刪掉，收入和分配留著');
+
     // 新裝置自己新增信封、記了帳才連線：家裡的分配不變，信封和帳都帶過去
     disconnect(); freshDevice(); store2 = sheet2();
     page('pageSetup'); addEnv('露營', 'spend'); const cId = own('露營') ? '' : d.querySelectorAll('#bSetupTable [data-row]')[9].dataset.row;

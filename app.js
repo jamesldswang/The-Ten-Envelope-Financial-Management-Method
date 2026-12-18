@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.12.0';
+  const VERSION = '0.12.1';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -882,7 +882,7 @@
       if (!Array.isArray(d.envelopes) || !Array.isArray(d.tx)) throw new Error('不是信封理財的備份檔');
       setupDirty = false;
       if (importMode === 'replace') {
-        if (!confirm(`匯入 ${d.tx.length} 筆紀錄？目前的資料會被整個取代。`)) return;
+        if (!confirm(`匯入 ${d.tx.length} 筆紀錄？目前的資料會被整個取代。` + (syncCfg ? '\n已連 Google 試算表：試算表和家人裝置上的紀錄也會一起換掉。' : ''))) return;
         withUndo('已匯入（取代）', () => { data = normBudget(d); });
         return;
       }
@@ -891,9 +891,33 @@
     } catch (err) { toast('匯入失敗：' + err.message); }
   });
   $('#wipeBtn').addEventListener('click', () => {
-    if (!confirm(`清空全部 ${data.tx.length} 筆紀錄和信封設定？` + (syncCfg ? '\n已連 Google 試算表：試算表裡的紀錄也會一起刪掉。' : ''))) return;
+    if (syncCfg) { // 連著試算表：先選只清這台，還是連試算表（和家人的裝置）一起清
+      $('#wipeMsg').textContent = `這台連著 Google 試算表，共 ${data.tx.length} 筆紀錄。要清哪裡？`;
+      $('#wipeWord').value = ''; $('#wipeAll').disabled = true;
+      $('#wipeBox').hidden = false;
+      $('#wipeBox').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (!confirm(`清空全部 ${data.tx.length} 筆紀錄和信封設定？`)) return;
     setupDirty = false;
     withUndo('已清空', () => { data = normBudget(null); });
+  });
+  $('#wipeNo').addEventListener('click', () => { $('#wipeBox').hidden = true; });
+  $('#wipeSave').addEventListener('click', () => $('#saveBtn').click());
+  $('#wipeWord').addEventListener('input', () => { $('#wipeAll').disabled = $('#wipeWord').value.trim() !== '清空'; });
+  $('#wipeLocal').addEventListener('click', () => {
+    if (!syncCfg || syncBusy()) return;
+    const n = pendingOps();
+    if (n && !confirm(`還有 ${n} 項變更沒傳到試算表，清掉這台就不見了。還是要清嗎？`)) return;
+    disconnectSheet(); // 先中斷再清，試算表才不會跟著清
+    setupDirty = false;
+    withUndo('已清空這台並中斷同步，試算表沒有動', () => { data = normBudget(null); });
+  });
+  $('#wipeAll').addEventListener('click', () => {
+    if (!syncCfg || $('#wipeWord').value.trim() !== '清空' || syncBusy()) return;
+    $('#wipeBox').hidden = true;
+    setupDirty = false;
+    withUndo('已清空，試算表也會一起清', () => { data = normBudget(null); });
   });
 
   // ---------- Google 試算表同步（apps-script.gs） ----------
@@ -1057,6 +1081,7 @@
   }
   function renderSync() {
     const on = !!syncCfg;
+    if (!on) $('#wipeBox').hidden = true;
     $('#setupJoin').hidden = on || data.setupAt > 0 || data.income > 0;
     $('#syConnect').textContent = on ? '重新連線' : '連線';
     $('#syNow').hidden = $('#syOff').hidden = !on;
@@ -1123,10 +1148,13 @@
   });
   $('#setupJoinBtn').addEventListener('click', () => { showPage('pageSet'); $('#syUrl').focus(); });
   $('#syNow').addEventListener('click', () => syncNow(true));
-  $('#syOff').addEventListener('click', () => {
-    if (!confirm('中斷和試算表的同步？這台的資料會留著，試算表也不會被改。')) return;
+  function disconnectSheet() {
     syncCfg = null; base = EMPTY_STATE(); syncState = { ok: null, msg: '' };
     try { localStorage.removeItem(SYNC_KEY); localStorage.removeItem(BASE_KEY); } catch {}
+  }
+  $('#syOff').addEventListener('click', () => {
+    if (!confirm('中斷和試算表的同步？這台的資料會留著，試算表也不會被改。')) return;
+    disconnectSheet();
     renderSync(); renderHead();
     toast('已中斷同步');
   });

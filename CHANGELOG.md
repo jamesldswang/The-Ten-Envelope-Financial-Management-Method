@@ -2,6 +2,12 @@
 
 各版本也發布在 [GitHub Releases](https://github.com/jamesldswang/The-Ten-Envelope-Financial-Management-Method/releases)。
 
+## v0.12.1 — 2026-12-18
+
+- 連著 Google 試算表時按「清空全部」，會先選「只清這台」或「連試算表一起清」；後者要輸入「清空」才能執行，免得不小心刪掉全家的帳
+- 連著試算表時按「取代匯入」，會提醒試算表和家人的紀錄也會一起換掉
+- 這一版不用更新 `apps-script.gs`
+
 ## v0.12.0 — 2026-12-18
 
 - 長按信封名稱改看近 6 個月：每個月花多少、有沒有超過當月預算，還有每月平均

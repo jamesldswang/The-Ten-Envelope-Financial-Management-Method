@@ -298,6 +298,13 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
         <span class="grow"></span>
         <button class="danger" id="wipeBtn">清空全部</button>
       </div>
+      <div id="wipeBox" role="alert" hidden style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+        <b id="wipeMsg"></b>
+        <p class="muted" style="margin-bottom:8px"><b>只清這台</b>：先中斷同步再清，試算表和家人的裝置都不會動；重新連線就會抓回來。</p>
+        <div class="row"><button id="wipeLocal">只清這台</button><button id="wipeSave">儲存備份到…</button><button id="wipeNo">取消</button></div>
+        <p class="muted" style="margin:14px 0 8px"><b>連試算表一起清</b>：試算表裡每一筆都會刪掉，家人的裝置也會跟著清空。清錯了要到試算表的「檔案 → 版本記錄」還原。</p>
+        <div class="row"><input id="wipeWord" class="grow" placeholder="輸入「清空」" aria-label="輸入「清空」兩個字確認" autocomplete="off"><button class="danger" id="wipeAll" disabled>連試算表一起清</button></div>
+      </div>
       <p class="muted">已連 Google 試算表的話，資料都在試算表裡，平常用不到這裡。沒連的話，資料只存在這台的瀏覽器裡，換手機或清除瀏覽器資料前請先備份。<br>「儲存備份到…」可以選要存去哪裡：手機會跳出分享選單（例如存到 Google 雲端硬碟、傳 LINE 給自己），電腦會跳出另存新檔；「下載備份」直接存到「下載」資料夾。<br>手機和電腦的資料是分開的：在一邊「儲存備份到…」雲端硬碟，另一邊按「<b>合併匯入</b>」選那個檔，兩邊的記帳紀錄會合在一起（同一筆不會重複，任一邊刪掉的會刪掉），分配設定用比較新儲存的那邊。「取代匯入」會把這裡的資料整個換成備份的。</p>
     </details>
     <p class="muted" style="text-align:center" id="version"></p>
