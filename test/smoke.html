@@ -491,9 +491,13 @@ async function run(w, d) {
     d.querySelector('#bEnvs h2').scrollIntoView();
     if (d.querySelector('#bEnvs .txs')) d.querySelector('#bEnvs .txs').closest('.env').querySelector('.top').click();
     await hold(nameOf(tId));
-    ok(pie.open && /旅遊/.test(el('pieTitle').textContent) && /預算 \$2,600/.test(pie.textContent) && /花費 \$2,500/.test(pie.textContent) && pie.querySelectorAll('svg path').length === 2, '長按信封：預算與花費圓餅圖 ' + pie.textContent);
+    ok(pie.open && /旅遊/.test(el('pieTitle').textContent) && /預算 \$2,600/.test(pie.textContent) && /花費 \$2,500/.test(pie.textContent) && pie.querySelectorAll('.mcol').length === 6 && pie.querySelector('.mcol:last-child').getAttribute('aria-pressed') === 'true', '長按信封：近 6 個月');
+    ok(parseFloat(pie.querySelector('.mcol:last-child em').style.bottom) >= parseFloat(pie.querySelector('.mcol:last-child .plot b').style.bottom), '金額不會被預算線劃到');
+    ok(pie.querySelectorAll('.rank li').length === 1 && /機票/.test(pie.querySelector('.rank').textContent) && pie.querySelectorAll('.plot i.over').length === 0, '品項排行、沒超支不標紅');
+    pie.querySelector('.mcol').click();
+    ok(pie.open && pie.querySelector('.mcol').getAttribute('aria-pressed') === 'true' && /這個月沒有紀錄/.test(pie.textContent) && /–/.test(pie.querySelector('.mcol').textContent), '點別的月份：換成那個月');
     ok(!d.querySelector('#bEnvs .txs'), '長按放開不會順便展開明細');
-    el('pieClose').click(); ok(!pie.open, '關閉圓餅圖');
+    el('pieClose').click(); ok(!pie.open, '關閉圖表');
     await hold(nameOf(iId)); ok(/目標.*已存 \$1,500.*還差/.test(pie.textContent), '存錢型：已存和還差'); el('pieClose').click();
     await hold(el('bMonth'));
     const tot = [...pie.querySelectorAll('tr[data-k]')].map(x => +x.cells[1].textContent.replace(/[$,]/g, '')).reduce((a, b) => a + b, 0);
@@ -505,6 +509,17 @@ async function run(w, d) {
     for (let i = 1; i <= 9; i++) { el('bEnv').value = 'e' + i; set('#bAmt', String(i * 100)); el('bAdd').click(); }
     await sleep(900); await hold(el('bMonth'));
     ok(pie.querySelectorAll('svg path').length === 8 && /其他（/.test(pie.textContent) && new Set([...pie.querySelectorAll('svg path')].map(x => x.style.fill)).size === 8, '超過 8 個信封：小的合成其他，顏色不重複');
+    el('pieClose').click();
+    // 品項排行：同名加總、超過 8 種合成其他；上個月超支會標紅、算進平均
+    el('bEnv').value = 'e1'; const sum1 = () => bud().tx.filter(t => t.env === 'e1' && t.date.slice(0, 7) === ym).reduce((s, t) => s + t.amount, 0);
+    for (let i = 0; i < 10; i++) { pick('品' + i); set('#bEnv', 'e1'); set('#bAmt', '10'); el('bAdd').click(); }
+    for (let i = 0; i < 2; i++) { pick('拿鐵'); set('#bEnv', 'e1'); set('#bAmt', '5000'); el('bAdd').click(); }
+    const lastYm = `${now.getMonth() ? now.getFullYear() : now.getFullYear() - 1}-${pad(now.getMonth() || 12)}`;
+    set('#bDate', lastYm + '-05'); pick('大餐'); set('#bEnv', 'e1'); set('#bAmt', '8000'); el('bAdd').click(); set('#bDate', ym + '-02');
+    await sleep(900); await hold(nameOf('e1'));
+    const rk = [...pie.querySelectorAll('.rank li')].map(x => x.textContent), amt = x => +x.match(/\$([\d,]+)/)[1].replace(/,/g, '');
+    ok(rk.length === 8 && /拿鐵 2 筆\$10,000/.test(rk[0]) && /其他/.test(rk[7]) && rk.reduce((s, x) => s + amt(x), 0) === sum1(), '排行：同名加總、太多合成其他、合計不變 ' + rk.join('|'));
+    ok(/平均每月花 \$8,000，1 個月超支/.test(pie.textContent) && pie.querySelectorAll('.plot i.over').length === 2, '平均只算已過的月份，超支標紅');
     el('pieClose').click();
     // 按記帳馬上同步：不用等
     set('#bAmt', '5'); const c0 = calls; el('bAdd').click();

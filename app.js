@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.11.0';
+  const VERSION = '0.12.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -228,7 +228,7 @@
         (plan.income > alloc ? `<span>未分配 <b>${money(plan.income - alloc)}</b></span>` : '')
       : '<span>還沒設定收入，先到「分配」把收入分進信封</span>';
 
-    $('#bEnvs').innerHTML = '<h2>信封 <span class="muted" style="font-weight:normal;font-size:13px">點一下看明細，長按看圓餅圖</span></h2>' + monthEnvs(plan, spent).map(e => {
+    $('#bEnvs').innerHTML = '<h2>信封 <span class="muted" style="font-weight:normal;font-size:13px">點一下看明細，長按看近 6 個月</span></h2>' + monthEnvs(plan, spent).map(e => {
       const bud = plan.alloc[e.id] || 0, sp = spent[e.id], st = envState(e.id, bud, sp, el);
       const pct = bud > 0 ? Math.min(100, sp / bud * 100) : (sp > 0 ? 100 : 0);
       let right;
@@ -242,7 +242,7 @@
         mine.slice(0, 12).map(t => `<div class="tip-r"><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '（沒填品項）')}</span>${byTag(t)}<span>${money(t.amount)}</span></div>`).join('') +
         (mine.length > 12 ? `<div class="muted">還有 ${mine.length - 12} 筆，點一下展開全部</div>` : '') + '</div>' : '';
       return `<div class="env" data-env="${e.id}">${tip}
-        <div class="top"><span class="grow"><b data-pie tabindex="0" role="button" aria-label="${esc(e.name)} 圓餅圖">${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(envHint(e))}</span></span>
+        <div class="top"><span class="grow"><b data-pie tabindex="0" role="button" aria-label="${esc(e.name)} 近 6 個月">${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(envHint(e))}</span></span>
           <span class="money ${st}">${right}</span></div>
         <div class="bar ${st}"><i style="width:${pct}%"></i>${el > 0 && el < 1 && !isSave(e.id) && bud > 0 ? `<b style="left:${el * 100}%" title="本月已過 ${Math.round(el * 100)}%"></b>` : ''}</div>
         ${txs ? `<ul class="txs">${txs.length ? txs.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '')}</span>${byTag(t)}<span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('') : '<li class="muted">這個月還沒有紀錄</li>'}</ul>` : ''}
@@ -524,8 +524,8 @@
     renderBudget();
   });
 
-  // ---------- 圓餅圖（長按信封名稱或月份） ----------
-  let pieOf = null; // 正在看的：{ ym, env }，env 是空的就是整個月
+  // ---------- 圖表（長按信封名稱：近 6 個月和品項排行；長按月份：圓餅圖） ----------
+  let pieOf = null; // 正在看的：{ ym, sel, env }，env 是空的就是整個月；sel 是信封圖裡點選的月份
   // 每一塊：{ k, name, v, color }；回傳 SVG。太小的不標字，下面的清單都有
   function pieSvg(parts, label) {
     const sum = parts.reduce((s, p) => s + p.v, 0), R = 88, at = (a, r) => [170 + r * Math.sin(a), 120 - r * Math.cos(a)].map(n => n.toFixed(2));
@@ -545,17 +545,39 @@
   function pieTable(parts, sum) {
     return `<table>${parts.map(p => `<tr data-k="${p.k}"><td><span class="sw" style="background:${p.color}"></span>${esc(p.name)}</td><td class="num">${money(p.v)}</td><td class="num">${pct(p.v, sum)}</td></tr>`).join('')}</table>`;
   }
-  function envPie(ym, e) {
-    const { plan, spent } = monthStats(ym), bud = plan.alloc[e.id] || 0, sp = spent[e.id] || 0, save = isSave(e.id), over = sp > bud;
-    const used = Math.max(0, sp), st = envState(e.id, bud, sp, monthElapsed(ym));
-    const parts = [
-      { k: 'used', name: save ? '已存' : over && bud > 0 ? '預算內' : '花費', v: over && !save && bud > 0 ? bud : used, color: save ? 'var(--save)' : over && !bud ? 'var(--danger)' : st === 'warn' ? 'var(--warn)' : 'var(--ok)' },
-      over ? { k: 'over', name: '超支', v: save || !bud ? 0 : sp - bud, color: 'var(--danger)' } : { k: 'left', name: save ? '還差' : '剩餘', v: bud - used, color: 'var(--line)' },
-    ].filter(p => p.v > 0);
-    const sum = parts.reduce((s, p) => s + p.v, 0);
-    const left = save ? (sp >= bud ? '達標' : `還差 <b>${money(bud - sp)}</b>`) : over ? `超支 <b style="color:var(--danger)">${money(sp - bud)}</b>` : `剩 <b>${money(bud - sp)}</b>`;
-    return { title: `${e.name}：${ymLabel(ym)}`, html: `<div class="bsum"><span>${save ? '目標' : '預算'} <b>${money(bud)}</b></span><span>${save ? '已存' : '花費'} <b>${money(sp)}</b></span><span>${left}</span></div>` +
-      (sum ? pieSvg(parts, parts.map(p => `${p.name} ${money(p.v)}`).join('、')) + pieTable(parts, sum) : '<p class="muted">這個月沒有預算，也還沒有紀錄。</p>') };
+  // 單一信封：近 6 個月花費對照預算；點一個月，數字和品項排行就換成那個月
+  const shortMoney = n => Math.abs(n) >= 100000 ? '$' + (n / 10000).toFixed(1).replace(/\.0$/, '') + '萬' : money(n);
+  function envTrend(ym, sel, e) {
+    const save = isSave(e.id), cur = thisYm(), word = save ? '已存' : '花費', goal = save ? '目標' : '預算';
+    const list = [-5, -4, -3, -2, -1, 0].map(n => {
+      const m = shiftYm(ym, n), { plan, tx, spent } = monthStats(m);
+      const used = !!data.months[m] || tx.length > 0 || m === cur; // 還沒開始用的月份沒有預算可比
+      return { m, used, bud: used ? plan.alloc[e.id] || 0 : 0, sp: spent[e.id], tx: tx.filter(t => t.env === e.id) };
+    });
+    const max = Math.max(1, ...list.map(x => Math.max(x.sp, x.bud))), h = v => (Math.max(0, v) / max * 100).toFixed(1);
+    const labelAt = x => (x.bud >= x.sp && x.bud - x.sp < max * 0.17 ? x.bud : x.sp); // 金額會被預算線劃到時，移到線的上面
+    const isOver = x => !save && x.sp > x.bud;
+    const cols = list.map(x => `<button class="mcol" data-m="${x.m}" aria-pressed="${x.m === sel}" aria-label="${ymLabel(x.m)}，${x.used ? `${word} ${money(x.sp)}，${goal} ${money(x.bud)}${isOver(x) ? '，超支' : ''}` : '沒有記帳'}">
+      <span class="plot"><i class="${save ? 'save' : isOver(x) ? 'over' : ''}" style="height:${h(x.sp)}%"></i><em style="bottom:${h(labelAt(x))}%">${x.used ? shortMoney(x.sp) : '–'}</em>${x.bud > 0 ? `<b style="bottom:${h(x.bud)}%"></b>` : ''}</span>
+      <span class="mon">${+x.m.slice(5)}月</span></button>`).join('');
+    // 已經過完的月份才算平均
+    const done = list.filter(x => x.used && x.m < cur), overs = done.filter(isOver).length, hit = done.filter(x => x.bud > 0 && x.sp >= x.bud).length;
+    const note = !done.length ? '記滿一個月後，這裡會算出每月平均。'
+      : `已過的 ${done.length} 個月平均每月${save ? '存' : '花'} ${money(done.reduce((s, x) => s + x.sp, 0) / done.length)}，` + (save ? `${hit} 個月達標。` : overs ? `${overs} 個月超支。` : '都沒有超支。');
+    const x = list.find(y => y.m === sel), left = x.bud - x.sp;
+    const state = save ? (left > 0 ? `還差 <b>${money(left)}</b>` : x.bud ? '達標' : '') : left < 0 ? `超支 <b style="color:var(--danger)">${money(-left)}</b>` : `剩 <b>${money(left)}</b>`;
+    // 品項排行：同名的加在一起，最多列 8 項
+    const by = new Map();
+    x.tx.forEach(t => { const k = itemKey(t.note), g = by.get(k) || { name: t.note || '（沒填品項）', v: 0, n: 0 }; g.v += t.amount; g.n++; by.set(k, g); });
+    let items = [...by.values()].sort((a, b) => b.v - a.v);
+    if (items.length > 8) { const rest = items.slice(7); items = [...items.slice(0, 7), { name: `其他 ${rest.length} 種`, v: rest.reduce((s, g) => s + g.v, 0), n: rest.reduce((s, g) => s + g.n, 0) }]; }
+    const top = Math.max(1, ...items.map(g => g.v));
+    return { title: `${e.name}：近 6 個月`, html: `<div class="mcols">${cols}</div>
+      <p class="muted mkey"><span class="tick"></span>${goal}${save ? '' : '；紅色是超支'}。點一個月看明細。</p>
+      <p style="margin:4px 0 12px">${note}</p>
+      <h2>${ymLabel(sel)}</h2>
+      <div class="bsum" style="justify-content:flex-start;margin:4px 0 8px"><span>${goal} <b>${money(x.bud)}</b></span><span>${word} <b>${money(x.sp)}</b></span><span>${state}</span></div>` +
+      (items.length ? `<ol class="rank">${items.map(g => `<li><div class="row"><span class="grow">${esc(g.name)}${g.n > 1 ? ` <span class="muted">${g.n} 筆</span>` : ''}</span><b>${money(g.v)}</b></div><div class="rbar"><i class="${save ? 'save' : ''}" style="width:${(Math.max(0, g.v) / top * 100).toFixed(1)}%"></i></div></li>`).join('')}</ol>` : '<p class="muted" style="margin:0">這個月沒有紀錄。</p>') };
   }
   function monthPie(ym) {
     const { plan, spent } = monthStats(ym), ids = spendIds();
@@ -577,15 +599,22 @@
     if (!pieOf) return;
     const e = pieOf.env && data.envelopes.find(x => x.id === pieOf.env);
     if (pieOf.env && !e) { $('#pie').close(); return; }
-    const { title, html } = e ? envPie(pieOf.ym, e) : monthPie(pieOf.ym);
+    const { title, html } = e ? envTrend(pieOf.ym, pieOf.sel, e) : monthPie(pieOf.ym);
     $('#pie').innerHTML = `<div class="row"><h2 id="pieTitle" class="grow">${esc(title)}</h2><button id="pieClose">關閉</button></div>${html}`;
   }
-  function openPie(env) { pieOf = { ym: viewYm, env }; renderPie(); if (!$('#pie').open) $('#pie').showModal(); }
+  function openPie(env) { pieOf = { ym: viewYm, sel: viewYm, env }; renderPie(); if (!$('#pie').open) $('#pie').showModal(); }
   $('#pie').addEventListener('close', () => { pieOf = null; });
   // 按關閉，或點視窗外面（要在外面按下才算，長按放開手指時才不會馬上關掉）
   let pieOut = false;
   $('#pie').addEventListener('pointerdown', e => { const r = $('#pie').getBoundingClientRect(); pieOut = e.target.id === 'pie' && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); });
   $('#pie').addEventListener('click', e => { if (e.target.id === 'pieClose' || (e.target.id === 'pie' && pieOut)) $('#pie').close(); pieOut = false; });
+  $('#pie').addEventListener('click', e => {
+    const b = e.target.closest('[data-m]');
+    if (!b) return;
+    pieOf.sel = b.dataset.m;
+    renderPie();
+    $(`#pie [data-m="${pieOf.sel}"]`).focus({ preventScroll: true });
+  });
   // 點（或滑鼠移到）一塊或清單的一列：其他的變淡
   const pieFocus = e => { const t = e.target.closest('[data-k]'), k = t && t.dataset.k; $('#pie').querySelectorAll('[data-k]').forEach(x => x.classList.toggle('dim', !!k && x.dataset.k !== k)); };
   $('#pie').addEventListener('pointerover', pieFocus);

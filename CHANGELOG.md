@@ -2,6 +2,12 @@
 
 各版本也發布在 [GitHub Releases](https://github.com/jamesldswang/The-Ten-Envelope-Financial-Management-Method/releases)。
 
+## v0.12.0 — 2026-12-18
+
+- 長按信封名稱改看近 6 個月：每個月花多少、有沒有超過當月預算，還有每月平均
+- 下面多了品項排行，看得出錢花在哪些東西；點其他月份，排行就換成那個月
+- 長按月份的圓餅圖不變；這一版不用更新 `apps-script.gs`
+
 ## v0.11.0 — 2026-12-18
 
 - 記帳頁長按信封名稱，跳出這個信封當月的圓餅圖：預算、花費、剩餘（或超支）
