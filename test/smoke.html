@@ -273,7 +273,65 @@ async function run(w, d) {
     ok(/還沒連線/.test(syn()) && !JSON.parse(w.localStorage.getItem('envelope-budget-sync')), '中斷同步');
     const nCalls = calls; d.getElementById('bAdd').click(); await sleep(900);
     ok(calls === nCalls, '中斷後不再連線');
+
+    // 新裝置還沒設定就先記帳／先儲存分配，再連線：不能蓋掉家裡的設定
+    const keepLocal = w.localStorage.getItem('envelope-budget');
+    const home = () => JSON.stringify([store.settings.income, store.settings.envelopes, store.months]);
+    const connect = async () => { set('#syUrl', URL_); set('#syKey', 'pw'); d.getElementById('syConnect').click(); await sleep(400); };
+    const disconnect = () => d.getElementById('syOff').click();
+    const freshDevice = () => d.getElementById('wipeBtn').click();
+    const addTx = (note, amt) => { d.getElementById('bEnv').value = 'e1'; set('#bNote', note); set('#bAmt', amt); d.getElementById('bAdd').click(); };
+    const saveIncome = v => { set('#bIncomes [data-iamt]', v); d.getElementById('bSuggest').click(); d.getElementById('bSaveSetup').click(); };
+    const joinHint = () => d.getElementById('setupJoin');
+    const homeMonth = JSON.stringify(store.months[ym]);
+
+    freshDevice();
+    ok(joinHint() && !joinHint().hidden, '新裝置的分配頁提示先連線');
+    addTx('新機先記帳', '70');
+    let h0 = home(); await connect();
+    ok(home() === h0 && store.tx.some(t => t.note === '新機先記帳') && bud().income === 50000, '新裝置沒設定先記帳再連線：家裡的設定和每月預算不變，紀錄有上傳');
+    ok(joinHint() && joinHint().hidden, '連線後不再提示');
+
+    store.months[ym] = JSON.parse(homeMonth);
+    disconnect(); freshDevice(); saveIncome('1000'); addTx('新機先分配', '80');
+    h0 = home(); await connect();
+    ok(home() === h0 && store.tx.some(t => t.note === '新機先分配') && bud().income === 50000 && /改用試算表/.test(syn()), '新裝置先儲存分配再連線：用家裡的 ' + syn());
+
+    // 家裡這個月還沒有人記帳（試算表沒有本月方案）：新裝置的也不能塞進去
+    disconnect(); freshDevice(); saveIncome('1000');
+    delete store.months[ym]; await connect();
+    ok(!store.months[ym] && bud().income === 50000, '試算表沒有本月方案時，也不上傳新裝置的');
+    store.months[ym] = JSON.parse(homeMonth); d.getElementById('syNow').click(); await sleep(300);
+
+    // 第一次連線失敗，之後才儲存分配；以及打到一半沒存的分配
+    disconnect(); freshDevice(); offline = true; await connect(); saveIncome('2000'); await sleep(1000);
+    set('#bIncomes [data-iamt]', '3000');
+    h0 = home(); offline = false; d.getElementById('syNow').click(); await sleep(400);
+    ok(home() === h0 && bud().income === 50000 && d.querySelector('#bIncomes [data-iamt]').value !== '3000', '第一次連線失敗後才儲存分配：也用家裡的，畫面換成家裡的');
+
+    // 已經連過線的裝置照常可以改；復原也要同步回去（第一筆收入 40000 → 50000，合計 60000）
+    saveIncome('50000'); await sleep(1300);
+    ok(store.settings.income === 60000 && store.months[ym].income === 60000, '連過線之後改分配會上傳');
+    d.getElementById('toastUndo').click(); await sleep(1300);
+    ok(store.settings.income === 50000 && store.months[ym].income === 50000 && bud().income === 50000, '改分配後按復原，試算表也復原');
+
+    // 另一台改了分配、這台還沒收到：這台舊設定產生的每月方案不能蓋回去
+    store.settings = { ...JSON.parse(JSON.stringify(store.settings)), income: 77000, incomes: [{ name: '薪水', amount: 77000 }], setupAt: Date.now() + 5 };
+    const nextYm = `${now.getFullYear() + 1}-01`;
+    store.months[nextYm] = { income: 77000, incomes: [{ name: '薪水', amount: 77000 }], alloc: { e1: 77000 } };
+    set('#bDate', nextYm + '-05'); addTx('跨年', '10'); await sleep(1300);
+    ok(store.months[nextYm].income === 77000 && store.tx.some(t => t.note === '跨年') && bud().income === 77000, '舊設定的每月方案不會蓋掉另一台的');
+
+    // 空的試算表：第一台的設定照常上傳
+    disconnect(); store = { settings: null, months: {}, items: {}, tx: [] }; await connect();
+    ok(store.settings && store.settings.income === 77000 && Object.keys(store.months).length > 0, '空的試算表：第一台的設定照常上傳');
+    disconnect();
+    ok(joinHint() && joinHint().hidden, '已經設定過的裝置不提示');
     w.fetch = realFetch;
+    w.localStorage.setItem('envelope-budget', keepLocal);
+    w.location.reload();
+    await new Promise(r => f.addEventListener('load', r, { once: true }));
+    w = f.contentWindow; d = w.document;
 
     // 清空與復原
     w.confirm = () => true;

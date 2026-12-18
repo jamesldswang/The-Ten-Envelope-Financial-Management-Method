@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.7.2';
+  const VERSION = '0.7.3';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -104,7 +104,15 @@
     const before = JSON.stringify(data);
     fn();
     save();
-    toast(msg, () => { data = JSON.parse(before); setupDirty = false; save(); toast('已復原'); });
+    toast(msg, () => {
+      const at = data.setupAt;
+      data = JSON.parse(before);
+      // 復原分配設定也算一次新的變更，不然試算表會認為它比較舊而不收
+      if (syncCfg && data.setupAt < at) data.setupAt = Date.now();
+      setupDirty = false;
+      save();
+      toast('已復原');
+    });
   }
 
   // ---------- 頁面切換 ----------
@@ -242,6 +250,7 @@
     renderHead();
     renderBudget();
     renderItems();
+    renderSync();
     if (!setupDirty) renderSetup();
   }
 
@@ -538,6 +547,25 @@
     return st;
   }
 
+  // 保護試算表裡家裡的設定（S 是試算表目前的狀態）：
+  // 第一次連這份試算表（first）時，分配設定一律以試算表的為準；連過之後，比較舊的設定產生的每月方案也不能蓋過去
+  function protectHome(ops, S, first) {
+    const homeAt = S.settings ? S.settings.setupAt : 0;
+    if (!homeAt) return ops; // 試算表還沒有人設定過：照常上傳
+    const out = [];
+    for (const op of ops) {
+      if (op.op === 'settings') { if (!first && op.settings.setupAt >= homeAt) out.push(op); continue; }
+      if (op.op !== 'months') { out.push(op); continue; }
+      const stale = first || op.setupAt < homeAt;
+      const months = Object.fromEntries(Object.entries(op.months).filter(([k, m]) => {
+        if (S.months[k]) return !stale && (op.setupAt > homeAt || !!base.months[k]);
+        return !stale || (k < thisYm() && m.income > 0); // 試算表沒有的月份：過去的補上，本月以後跟著家裡的設定
+      }));
+      if (Object.keys(months).length) out.push({ ...op, months });
+    }
+    return out;
+  }
+
   let syncCfg = null, base = EMPTY_STATE();
   try { syncCfg = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'); } catch {}
   try { base = canonState(JSON.parse(localStorage.getItem(BASE_KEY) || 'null')); } catch {}
@@ -548,31 +576,44 @@
     clearTimeout(syncTimer);
     syncTimer = setTimeout(() => syncNow(false), ms === undefined ? 800 : ms);
   }
+  async function callSheet(ops) {
+    let res, j;
+    try { res = await fetch(syncCfg.url, { method: 'POST', body: JSON.stringify({ key: syncCfg.key, ops }) }); }
+    catch { throw new Error('連不上試算表（沒有網路，或網址不對、部署時存取權沒選「所有人」）'); }
+    try { j = await res.json(); } catch { throw new Error('試算表回應看不懂（網址要是 Apps Script 部署的 …/exec）'); }
+    if (!j.ok) throw new Error(j.error || '同步失敗');
+    return canonState(j.state);
+  }
   async function syncNow(interactive) {
     if (!syncCfg) return;
     if (syncing) { syncAgain = true; return; }
     syncing = true;
     renderSync();
-    const sent = toShape(data), ops = diffOps(base, sent);
+    const sent = toShape(data), first = !base.settings;
+    let ops = diffOps(base, sent);
     try {
-      let res;
-      try { res = await fetch(syncCfg.url, { method: 'POST', body: JSON.stringify({ key: syncCfg.key, ops }) }); }
-      catch { throw new Error('連不上試算表（沒有網路，或網址不對、部署時存取權沒選「所有人」）'); }
-      let j;
-      try { j = await res.json(); } catch { throw new Error('試算表回應看不懂（網址要是 Apps Script 部署的 …/exec）'); }
-      if (!j.ok) throw new Error(j.error || '同步失敗');
-      const S = canonState(j.state), nowShape = toShape(data);
+      // 要送分配設定或每月方案時，先讀試算表現在的，避免蓋掉家裡的設定
+      let S = null;
+      if (ops.some(o => o.op === 'settings' || o.op === 'months')) {
+        S = await callSheet([]);
+        ops = protectHome(ops, S, first);
+      }
+      const joined = first && !!S && !!S.settings && S.settings.setupAt > 0;
+      if (!S || ops.length) S = await callSheet(ops);
+      const nowShape = toShape(data);
       let next;
-      if (stable(nowShape) !== stable(sent)) { next = fromShape(applyOpsLocal(clone(S), diffOps(sent, nowShape))); syncAgain = true; }
+      if (stable(nowShape) !== stable(sent)) { next = fromShape(applyOpsLocal(clone(S), protectHome(diffOps(sent, nowShape), S, joined))); syncAgain = true; }
       else next = fromShape(S);
+      const replaced = joined && nowShape.settings.setupAt > 0 && stable(nowShape.settings) !== stable(S.settings);
+      if (joined) setupDirty = false; // 分配頁打到一半的也換成家裡的，免得之後按儲存又蓋掉
       base = S;
       if (diffOps(base, toShape(next)).length) syncAgain = true; // 在試算表補記的列歸好信封了，要寫回去
       const incoming = stable(toShape(next)) !== stable(nowShape);
       if (incoming) { data = next; undoFn = null; $('#toastUndo').hidden = true; } // 別台的變更進來了：舊的「復原」不能再用
       try { localStorage.setItem(KEY, JSON.stringify(data)); localStorage.setItem(BASE_KEY, JSON.stringify(base)); } catch {}
-      syncState = { ok: true, msg: '已同步（' + new Date().toLocaleTimeString('zh-TW', { hour12: false }) + '）' };
-      if (incoming) renderAll();
-      if (interactive) toast(`已同步：上傳 ${ops.length} 項變更` + (incoming ? '，也收到試算表的更新' : ''));
+      syncState = { ok: true, msg: '已同步（' + new Date().toLocaleTimeString('zh-TW', { hour12: false }) + '）' + (replaced ? '。這台原本的分配沒有上傳，已改用試算表裡的' : '') };
+      if (incoming || joined) renderAll();
+      if (interactive) toast(replaced ? '已連線，分配改用試算表裡的設定' : `已同步：上傳 ${ops.length} 項變更` + (incoming ? '，也收到試算表的更新' : ''));
     } catch (e) {
       syncState = { ok: false, msg: e.message };
       if (interactive) toast('同步失敗：' + e.message);
@@ -585,6 +626,7 @@
   }
   function renderSync() {
     const on = !!syncCfg;
+    $('#setupJoin').hidden = on || data.setupAt > 0 || data.income > 0;
     $('#syConnect').textContent = on ? '重新連線' : '連線';
     $('#syNow').hidden = $('#syOff').hidden = !on;
     if (on && document.activeElement !== $('#syUrl')) $('#syUrl').value = syncCfg.url;
@@ -607,6 +649,7 @@
     syncState = { ok: null, msg: '' };
     syncNow(true);
   });
+  $('#setupJoinBtn').addEventListener('click', () => { showPage('pageSet'); $('#syUrl').focus(); });
   $('#syNow').addEventListener('click', () => syncNow(true));
   $('#syOff').addEventListener('click', () => {
     if (!confirm('中斷和試算表的同步？這台的資料會留著，試算表也不會被改。')) return;
