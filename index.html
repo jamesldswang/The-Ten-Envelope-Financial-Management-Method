@@ -84,6 +84,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .txs { margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
 .txs li { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
 .txs li button { padding: 2px 8px; font-size: 12px; }
+.by { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; white-space: nowrap; max-width: 7em; overflow: hidden; text-overflow: ellipsis; }
+#bMe { border: none; background: none; padding: 4px 0; font-size: 14px; color: var(--muted); text-decoration: underline; }
 .txs .chip-env { font-size: 12px; color: var(--muted); background: var(--accent-soft); border-radius: 999px; padding: 0 8px; white-space: nowrap; }
 details.adv > summary { cursor: pointer; font-weight: 700; color: var(--muted); }
 details.adv[open] > summary { margin-bottom: 10px; color: var(--accent); }
@@ -139,6 +141,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
         <span id="bWarn" class="grow muted"></span>
         <button class="primary" id="bAdd">記帳</button>
       </div>
+      <button id="bMe"></button>
     </div>
     <div class="card" id="bEnvs"></div>
     <div class="card" id="bTxs"></div>
@@ -184,6 +187,11 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
 
   <!-- 設定 -->
   <section id="pageSet" hidden>
+    <div class="card">
+      <h2>我的名字</h2>
+      <p class="muted" style="margin-top:0">和家人共用時，填上名字就看得出每一筆是誰記的。每台填一次，之後在這台記的帳會自動標上；以前的紀錄不會變。</p>
+      <div class="row"><input id="meName" class="grow" maxlength="12" placeholder="例如 爸爸、媽媽" aria-label="我的名字" autocomplete="off"></div>
+    </div>
     <div class="card">
       <h2>Google 試算表同步</h2>
       <p class="muted" style="margin-top:0">手機和電腦都讀寫同一份 Google 試算表：在哪一台記帳，另一台打開就看得到；試算表裡一年一個分頁，有明細和每月總表。先照<a href="https://github.com/jamesldswang/The-Ten-Envelope-Financial-Management-Method#google-試算表同步" target="_blank" rel="noopener">設定說明</a>部署 Apps Script，再把網址和密碼填在下面（每台都要填一次，只存在這台）。</p>

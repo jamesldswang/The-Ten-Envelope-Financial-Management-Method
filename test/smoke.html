@@ -210,7 +210,7 @@ async function run(w, d) {
     const gs = await (await fetch('../apps-script.gs')).text();
     const GS = new Function(gs + '; return { applyOps_ };')();
     const URL_ = 'https://script.google.com/macros/s/TEST/exec';
-    let store = { settings: null, months: {}, items: {}, tx: [] }, offline = false, lastOps = null, calls = 0;
+    let store = { settings: null, months: {}, items: {}, tx: [] }, offline = false, people = true, lastOps = null, calls = 0;
     const realFetch = w.fetch;
     w.fetch = async (url, opt) => {
       if (url !== URL_) return realFetch(url, opt);
@@ -221,7 +221,8 @@ async function run(w, d) {
       if (p.key !== 'pw') return reply({ ok: false, error: '密碼不正確' });
       lastOps = p.ops;
       GS.applyOps_(store, p.ops);
-      return reply({ ok: true, state: JSON.parse(JSON.stringify(store)) });
+      if (!people) store.tx.forEach(t => { delete t.by; }); // 舊版 apps-script.gs 沒有記帳人
+      return reply({ ok: true, people, state: JSON.parse(JSON.stringify(store)) });
     };
     const syn = () => d.getElementById('syStatus').textContent;
     d.querySelector('nav button[data-page=pageSet]').click();
@@ -273,6 +274,35 @@ async function run(w, d) {
     ok(/還沒連線/.test(syn()) && !JSON.parse(w.localStorage.getItem('envelope-budget-sync')), '中斷同步');
     const nCalls = calls; d.getElementById('bAdd').click(); await sleep(900);
     ok(calls === nCalls, '中斷後不再連線');
+
+    // 記帳人
+    const addBy = async (note, name) => {
+      const el = d.getElementById('meName'); el.value = name; el.dispatchEvent(new w.Event('change'));
+      d.getElementById('bEnv').value = 'e1'; set('#bNote', note); set('#bAmt', '30'); d.getElementById('bAdd').click(); await sleep(1300);
+    };
+    const inStore = n => store.tx.find(t => t.note === n), inApp = n => bud().tx.find(t => t.note === n);
+    set('#syUrl', URL_); set('#syKey', 'pw'); d.getElementById('syConnect').click(); await sleep(400);
+    await addBy('誰記的', ' 爸爸 ');
+    ok(inApp('誰記的').by === '爸爸' && inStore('誰記的').by === '爸爸', '記帳標上名字並同步');
+    ok([...d.querySelectorAll('#bTxs li')].some(l => /誰記的/.test(l.textContent) && l.querySelector('.by').textContent === '爸爸') && d.getElementById('bMe').textContent === '記帳人：爸爸', '明細顯示記帳人');
+    ok(!/爸爸/.test(JSON.stringify(store.settings)) && !('me' in bud()), '名字設定只存在這台');
+    store.tx.push({ id: 'mom1', date: today, note: '媽媽記的', env: 'e1', envName: '', amount: 20, by: '媽媽' });
+    d.getElementById('syNow').click(); await sleep(300);
+    ok(inApp('媽媽記的').by === '媽媽' && inApp('誰記的').by === '爸爸', '收到家人的紀錄和名字');
+    GS.applyOps_(store, [{ op: 'put', tx: { id: 'mom1', date: today, note: '媽媽記的', env: 'e1', amount: 25 } }]);
+    ok(inStore('媽媽記的').by === '媽媽' && inStore('媽媽記的').amount === 25, '舊版 App 改這筆不會洗掉名字');
+    // 試算表的程式還是舊版：名字留在這台、不會一直重傳；更新後自動補傳
+    d.getElementById('syOff').click(); people = false;
+    set('#syUrl', URL_); set('#syKey', 'pw'); d.getElementById('syConnect').click(); await sleep(400);
+    await addBy('舊版時記的', '爸爸');
+    ok(inApp('舊版時記的').by === '爸爸' && inApp('媽媽記的').by === '媽媽' && !inStore('舊版時記的').by && /程式是舊版/.test(syn()), '舊版試算表程式：名字留在這台並提醒 ' + syn());
+    d.getElementById('syNow').click(); await sleep(200);
+    ok(lastOps.length === 0 && inApp('舊版時記的').by === '爸爸', '舊版試算表程式：不會重複上傳');
+    people = true; d.getElementById('syNow').click(); await sleep(1300);
+    ok(inStore('舊版時記的').by === '爸爸' && inStore('媽媽記的').by === '媽媽' && !/程式是舊版/.test(syn()), '更新試算表程式後補傳名字');
+    await addBy('沒名字', '');
+    ok(!inStore('沒名字').by && /填上名字/.test(d.getElementById('bMe').textContent), '沒填名字也能記');
+    d.getElementById('syOff').click();
 
     // 新裝置還沒設定就先記帳／先儲存分配，再連線：不能蓋掉家裡的設定
     const keepLocal = w.localStorage.getItem('envelope-budget');

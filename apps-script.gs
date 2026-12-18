@@ -11,8 +11,8 @@
 // 之後改了這個檔案，要「部署 → 管理部署作業 → 編輯 → 版本：新版本」才會生效。
 //
 // 試算表內容：
-// - 一年一個分頁（例如「2026」）：左邊是明細（日期、品項、信封、金額），右邊是每月的收入、預算、花費、剩餘
-//   可以直接在明細往下補記或修改（日期、品項、信封、金額），App 下次同步會讀進來；E 欄（隱藏）是編號，不要改
+// - 一年一個分頁（例如「2026」）：左邊是明細（日期、品項、信封、金額、記帳人），右邊是每月的收入、預算、花費、剩餘
+//   可以直接在明細往下補記或修改（日期、品項、信封、金額、記帳人），App 下次同步會讀進來；E 欄（隱藏）是編號，不要改
 // - 「設定」分頁：信封、每月分配、收入、記住的品項（只供查看，請在 App 裡改）
 // - 「_app」分頁（隱藏）：App 用的設定資料，不要改
 
@@ -48,7 +48,7 @@ function handle_(p) {
       const changed = applyOps_(st, p.ops || []) || st.dirty;
       delete st.dirty;
       if (changed) writeState_(ss, st);
-      return out_({ ok: true, state: st });
+      return out_({ ok: true, people: true, state: st }); // people：支援記帳人
     } finally {
       lock.releaseLock();
     }
@@ -71,7 +71,7 @@ function testRead() {
 
 // 狀態：{ settings: { income, incomes, envelopes: [{ id, name, amount }], setupAt } | null,
 //        months: { 'YYYY-MM': 方案 }, items: { 品項: 信封 id },
-//        tx: [{ id, date: 'YYYY-MM-DD' 或看不懂的原文, note, env: 信封 id 或 '', envName, amount, tab }] }
+//        tx: [{ id, date: 'YYYY-MM-DD' 或看不懂的原文, note, env: 信封 id 或 '', envName, amount, by: 記帳人, tab }] }
 function envNames_(st) {
   return st.settings && st.settings.envelopes ? st.settings.envelopes : DEFAULT_ENVS.map(function (n, i) { return { id: "e" + (i + 1), name: n }; });
 }
@@ -92,9 +92,9 @@ function applyOps_(st, ops) {
     if (!op || typeof op !== "object") return;
     if (op.op === "put" && op.tx && op.tx.id) {
       const t = op.tx;
-      const row = { id: String(t.id), date: String(t.date || ""), note: String(t.note || ""), env: String(t.env || ""), amount: +t.amount || 0 };
+      const row = { id: String(t.id), date: String(t.date || ""), note: String(t.note || ""), env: String(t.env || ""), amount: +t.amount || 0, by: String(t.by || "") };
       const i = st.tx.findIndex(function (x) { return x.id === row.id; });
-      if (i >= 0) { row.tab = st.tx[i].tab; st.tx[i] = row; } else st.tx.push(row);
+      if (i >= 0) { row.tab = st.tx[i].tab; if (t.by === undefined) row.by = st.tx[i].by || ""; /* 舊版 App 沒有送記帳人 */ st.tx[i] = row; } else st.tx.push(row);
       changed = true;
     } else if (op.op === "del" && op.id) {
       const n = st.tx.length;
@@ -146,8 +146,8 @@ function readState_(ss) {
     if (!/^\d{4}$/.test(tab)) return;
     const last = sh.getLastRow();
     if (last < FIRST_ROW) return;
-    sh.getRange(FIRST_ROW, 1, last - FIRST_ROW + 1, 5).getValues().forEach(function (r) {
-      const [d, note, envName, amt, id] = r;
+    sh.getRange(FIRST_ROW, 1, last - FIRST_ROW + 1, 6).getValues().forEach(function (r) {
+      const [d, note, envName, amt, id, by] = r;
       if (d === "" && note === "" && amt === "") return;  // 空白列
       let date = "";
       if (d instanceof Date) date = Utilities.formatDate(d, tz, "yyyy-MM-dd");
@@ -156,7 +156,7 @@ function readState_(ss) {
         date = m ? m[1] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[3]).slice(-2) : String(d).trim();
       }
       const amount = typeof amt === "number" ? amt : +String(amt).replace(/[,$\s]/g, "") || 0;
-      const row = { id: String(id || ""), date: date, note: String(note).trim(), env: envOfName_(st, envName), envName: String(envName).trim(), amount: amount, tab: tab };
+      const row = { id: String(id || ""), date: date, note: String(note).trim(), env: envOfName_(st, envName), envName: String(envName).trim(), amount: amount, by: String(by || "").trim(), tab: tab };
       if (!row.id) { row.id = "s" + Utilities.getUuid().replace(/-/g, "").slice(0, 10); st.dirty = true; } // 在試算表手動新增的列：給編號
       st.tx.push(row);
     });
@@ -225,18 +225,18 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
   const ymOf = function (m) { return y + "-" + ("0" + m).slice(-2); };
 
   sh.getRange(1, 1).setValue(y + " 年 信封理財").setFontSize(14).setFontWeight("bold").setFontColor(COLORS.head);
-  sh.getRange(1, 3).setValue("由 App 同步。可以在左邊明細往下補記或修改（日期、品項、信封、金額），App 下次同步會讀進來；E 欄編號不要改。").setFontColor(COLORS.note);
+  sh.getRange(1, 3).setValue("由 App 同步。可以在左邊明細往下補記或修改（日期、品項、信封、金額、記帳人），App 下次同步會讀進來；E 欄編號不要改。").setFontColor(COLORS.note);
 
   // 左邊：明細
-  sh.getRange(3, 1, 1, 5).setValues([["日期", "品項", "信封", "金額", "編號（勿改）"]]);
-  head_(sh.getRange(3, 1, 1, 5));
+  sh.getRange(3, 1, 1, 6).setValues([["日期", "品項", "信封", "金額", "編號（勿改）", "記帳人"]]);
+  head_(sh.getRange(3, 1, 1, 6));
   list.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
   if (list.length) {
     const rows = list.map(function (t) {
       const ok = /^\d{4}-\d{2}-\d{2}$/.test(t.date);
-      return [ok ? Utilities.parseDate(t.date, tz, "yyyy-MM-dd") : t.date, t.note, t.env ? nameOfEnv_(st, t.env) : t.envName, t.amount, t.id];
+      return [ok ? Utilities.parseDate(t.date, tz, "yyyy-MM-dd") : t.date, t.note, t.env ? nameOfEnv_(st, t.env) : t.envName, t.amount, t.id, t.by || ""];
     });
-    sh.getRange(FIRST_ROW, 1, rows.length, 5).setValues(rows);
+    sh.getRange(FIRST_ROW, 1, rows.length, 6).setValues(rows);
     sh.getRange(FIRST_ROW, 1, rows.length, 1).setNumberFormat("yyyy/m/d");
     sh.getRange(FIRST_ROW, 4, rows.length, 1).setNumberFormat(MONEY);
   }
@@ -244,8 +244,8 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
   const rule = SpreadsheetApp.newDataValidation().requireValueInList(envs.map(function (e) { return e.name; }), true).setAllowInvalid(true).build();
   sh.getRange(FIRST_ROW, 3, Math.max(list.length, 1) + 200, 1).setDataValidation(rule);
 
-  // 右邊：月份總表（G 欄標題，H~S 是 1~12 月，T 全年）
-  const L = 7, M0 = 8, T = 20;
+  // 右邊：月份總表（H 欄標題，I~T 是 1~12 月，U 全年）
+  const L = 8, M0 = 9, T = 21;
   const plans = [];
   for (let m = 1; m <= 12; m++) plans.push(monthPlan_(st, ymOf(m), thisYm));
   const grid = [];   // [列, 標題, 12 個值或公式, 全年, 樣式]
@@ -254,10 +254,10 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
   const line = function (label, fn, kind) {
     const vals = [];
     for (let i = 0; i < 12; i++) vals.push(fn(i, r));
-    grid.push([r, label, vals, "=SUM(H" + r + ":S" + r + ")", kind || ""]);
+    grid.push([r, label, vals, "=SUM(I" + r + ":T" + r + ")", kind || ""]);
     return r++;
   };
-  const col = function (i) { return String.fromCharCode(72 + i); }; // H..S
+  const col = function (i) { return String.fromCharCode(73 + i); }; // I..T
   const money = function (v) { return v === null || v === undefined ? "" : v; };
 
   header("收入");
@@ -281,7 +281,7 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
   const spFirst = r;
   envs.forEach(function (e, k) {
     line(e.name, function (i) {
-      return plans[i] ? '=SUMIFS($D$4:$D,$C$4:$C,$G' + (spFirst + k) + ',$A$4:$A,">="&DATE(' + y + "," + (i + 1) + ',1),$A$4:$A,"<"&DATE(' + y + "," + (i + 2) + ",1))" : "";
+      return plans[i] ? '=SUMIFS($D$4:$D,$C$4:$C,$H' + (spFirst + k) + ',$A$4:$A,">="&DATE(' + y + "," + (i + 1) + ',1),$A$4:$A,"<"&DATE(' + y + "," + (i + 2) + ",1))" : "";
     });
   });
   const spSpend = line("花費合計（不含儲蓄）", function (i) { return plans[i] ? "=SUM(" + col(i) + spFirst + ":" + col(i) + (spFirst + envs.length - 2) + ")" : ""; }, "sub");
@@ -321,6 +321,6 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
 
   sh.setFrozenRows(3);
   sh.hideColumns(5);
-  sh.setColumnWidth(1, 95); sh.setColumnWidth(2, 170); sh.setColumnWidth(3, 90); sh.setColumnWidth(4, 80); sh.setColumnWidth(6, 20); sh.setColumnWidth(7, 160);
+  sh.setColumnWidth(1, 95); sh.setColumnWidth(2, 170); sh.setColumnWidth(3, 90); sh.setColumnWidth(4, 80); sh.setColumnWidth(6, 80); sh.setColumnWidth(7, 20); sh.setColumnWidth(8, 160);
   void incRow;
 }
