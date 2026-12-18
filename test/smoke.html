@@ -11,6 +11,8 @@ let first = true;
 f.onload = async () => {
   if (!first) return; first = false;
   f.contentWindow.localStorage.clear();
+  // 大部分測試用原本的 10 個信封：先把預設的什一奉獻隱藏，最後再測它
+  f.contentWindow.localStorage.setItem('envelope-budget', JSON.stringify({ envelopes: [{ id: 'xtithe', name: '什一奉獻', hidden: true }] }));
   f.contentWindow.location.reload();
   await new Promise(r => f.addEventListener('load', r, { once: true }));
   run(f.contentWindow, f.contentWindow.document);
@@ -224,7 +226,26 @@ async function run(w, d) {
     const V = id => d.getElementById(id), rowsV = () => [...d.querySelectorAll('.vrow')].map(r => [...r.querySelectorAll('[data-f]')].map(x => x.value));
     const setV = (i, f, v) => { const el = d.querySelector(`.vrow[data-i="${i}"] [data-f=${f}]`); el.value = v; el.dispatchEvent(new w.Event('input', { bubbles: true })); };
     const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+    // 先出聲問支付方式，再開始記帳
+    let said = [], utter = null, hush = 0;
+    w.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+    Object.defineProperty(w, 'speechSynthesis', { configurable: true, value: { speak(u) { said.push(u.text); utter = u; }, cancel() { hush++; } } });
+    const spoken = () => utter.onend(), batch = () => (d.querySelector('#vBatch [aria-pressed=true]') || {}).textContent || '';
     V('vToggle').click();
+    ok(said.join() === '請問您的支付方式？' && starts === 0 && V('vMic').classList.contains('on'), '先出聲問，說的時候不聽');
+    spoken(); ok(starts === 1 && /支付方式/.test(V('vStatus').textContent), '問完才聽');
+    let q = sr; say(['嗯嗯']); ok(!q.live && /再說一次/.test(said[1]), '聽不懂就再問一次'); spoken();
+    q = sr; say(['現金好了']); ok(!q.live && said[2] === '現金，開始記帳' && batch() === '現金' && starts === 2, '回答後說開始記帳 ' + said[2]);
+    spoken(); ok(starts === 3 && /開始記帳/.test(V('vStatus').textContent), '說完開始記帳才聽');
+    say(['晚餐三百，停車五十用 LINE Pay，咖啡八十完成']);
+    ok(rowsV().map(r => r[3]).join() === 'p1,p2,p1' && V('vPay').hidden && V('vText').value.indexOf('現金') < 0, '整批用現金，另外講的照那一筆 ' + JSON.stringify(rowsV()));
+    V('vMic').click(); ok(said.length === 3 && starts === 4, '同一批接著說不再問'); V('vClear').click(); ok(!batch(), '清除後下一批重新問');
+    V('vMic').click(); d.querySelector('#vBatch [data-pay=p3]').click(); ok(said.pop() === 'Google Pay，開始記帳' && batch() === 'Google Pay', '用點的也可以回答'); spoken();
+    V('vClear').click(); V('vMic').click(); const u0 = utter, s0 = starts; hush = 0; V('vMic').click(); u0.onend(); ok(hush === 1 && starts === s0 && !V('vMic').classList.contains('on'), '問到一半按停止就安靜');
+    V('vMic').click(); spoken(); const n9 = said.length; say(['晚餐三百刷卡']); ok(rowsV().length === 1 && said.length === n9 && sr.live, '沒回答直接說帳目也收'); V('vClear').click(); V('vToggle').click();
+    starts = 0;
+    const begin = id => { V(id).click(); spoken(); say(['不一定']); spoken(); starts--; say(['', false]); };
+    begin('vToggle');
     ok(!V('vBox').hidden && V('oneBox').hidden && starts === 1 && /聆聽中/.test(V('vStatus').textContent) && V('vAdd').disabled, '打開用說的：開始聽');
     say(['昨天晚餐三', false]);
     ok(V('vText').value === '' && V('vStatus').textContent === '昨天晚餐三', '辨識途中只顯示、不收');
@@ -249,7 +270,7 @@ async function run(w, d) {
     ok(bud().tx.length === n0 && !('生活費' in bud().items), '一次復原全部');
     V('vText').value = '便當九百萬\n<b>x</b>五十'; V('vText').dispatchEvent(new w.Event('input'));
     ok(/記完.*超支/.test(V('vSum').textContent) && !d.querySelector('.vrow b'), '打字也能解析、提示會超支 ' + V('vSum').textContent);
-    V('vClear').click(); V('vMic').click();
+    V('vClear').click(); begin('vMic');
     ok(starts === 3 && V('vMic').classList.contains('on'), '再按麥克風繼續聽');
     sr.onerror({ error: 'not-allowed' });
     ok(/沒有麥克風權限/.test(V('vStatus').textContent) && !V('vMic').classList.contains('on'), '沒有權限時說明');
@@ -608,12 +629,35 @@ async function run(w, d) {
 
     // 新裝置自己新增信封、記了帳才連線：家裡的分配不變，信封和帳都帶過去
     disconnect(); freshDevice(); store2 = sheet2();
-    page('pageSetup'); addEnv('露營', 'spend'); const cId = own('露營') ? '' : d.querySelectorAll('#bSetupTable [data-row]')[9].dataset.row;
+    page('pageSetup'); addEnv('露營', 'spend'); const cId = own('露營') ? '' : [...d.querySelectorAll('#bSetupTable [data-name]')].find(x => x.value === '露營').dataset.name;
     el('bSaveSetup').click(); page('pageBudget'); set('#bDate', ym + '-02'); pick('帳篷'); set('#bEnv', cId); set('#bAmt', '900'); el('bAdd').click();
     w.localStorage.removeItem('envelope-budget-last'); w.location.reload(); await new Promise(r => f.addEventListener('load', r, { once: true }));
     w = f.contentWindow; d = w.document; hookPay(); w.confirm = () => true; w.fetch = fake;
     await connect2();
     ok(own('露營') && bud().income === 12000 && store2.settings.income === 12000 && store2.tx.find(t => t.note === '帳篷').env === cId, '新裝置連線：家裡分配不變，新信封和帳一起帶過去');
+
+    // 預設的什一奉獻
+    await sleep(700);
+    ok(own('什一奉獻').id === 'xtithe' && !own('什一奉獻').hidden && own('什一奉獻', store2.settings), '什一奉獻：預設就有，家裡試算表沒有的會補上去');
+    const c5 = calls; await sleep(1000); ok(calls === c5, '什一奉獻補上後不會一直重送');
+    pick('奉獻'); ok(env() === 'xtithe', '打奉獻自動歸過去'); pick('十一奉獻'); ok(env() === 'xtithe', '十一奉獻也認得'); pick('');
+    page('pageSetup'); set('[data-amt=xtithe]', ''); el('bSuggest').click();
+    ok(d.querySelector('[data-amt=xtithe]').value === '1200' && d.querySelector('[data-pct=xtithe]').value === '10' && [...d.querySelectorAll('[data-amt]')].reduce((a, i) => a + +i.value, 0) === 12000, '建議比例給收入的 10%，合計等於收入');
+    d.querySelector('[data-edel=xtithe]').click(); await saveSetup(); el('syNow').click(); await sleep(500);
+    ok(own('什一奉獻').hidden && own('什一奉獻', store2.settings).hidden && !opts().includes('什一奉獻'), '隱藏後同步也不會又冒出來');
+    page('pageBudget'); pick('奉獻'); ok(env() === 'e9', '隱藏後奉獻歸回雜支'); pick('');
+    // 已經自己加過「奉獻」的不重複；試算表是舊版程式時先不加
+    store2 = sheet2(); store2.settings.envelopes = [...store2.settings.envelopes.filter(e => /^e/.test(e.id)), { id: 'xmine', name: '奉獻', amount: 1200 }]; store2.settings.setupAt = Date.now() + 9;
+    disconnect(); freshDevice(); w.localStorage.setItem('envelope-budget', JSON.stringify({ ...bud(), envelopes: bud().envelopes.filter(e => e.id !== 'xtithe') }));
+    w.localStorage.removeItem('envelope-budget-last'); w.localStorage.setItem('envelope-budget-sync', JSON.stringify({ url: URL2, key: 'pw' }));
+    const reload = async () => { w.location.reload(); await new Promise(r => f.addEventListener('load', r, { once: true })); w = f.contentWindow; d = w.document; hookPay(); w.confirm = () => true; w.fetch = fake; };
+    await reload(); el('syNow').click(); await sleep(900);
+    ok(own('奉獻') && !own('什一奉獻') && !own('什一奉獻', store2.settings), '已經有自己的奉獻信封：不重複加'); pick('什一'); ok(env() === 'xmine', '什一歸到自己的奉獻信封'); pick('');
+    store2 = sheet2(); store2.settings.envelopes = store2.settings.envelopes.filter(e => /^e/.test(e.id)); envsOk = false;
+    disconnect(); w.localStorage.setItem('envelope-budget', JSON.stringify({ envelopes: [] })); w.localStorage.removeItem('envelope-budget-last'); w.localStorage.setItem('envelope-budget-sync', JSON.stringify({ url: URL2, key: 'pw' }));
+    await reload(); el('syNow').click(); await sleep(900);
+    ok(!own('什一奉獻') && store2.settings.envelopes.length === 10, '試算表是舊版程式：先不加');
+    envsOk = true; el('syNow').click(); await sleep(900); ok(own('什一奉獻') && own('什一奉獻', store2.settings), '試算表更新後自動加上');
 
     disconnect();
     ok(joinHint() && joinHint().hidden, '已經設定過的裝置不提示');

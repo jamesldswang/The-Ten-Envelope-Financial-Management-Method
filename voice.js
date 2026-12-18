@@ -11,7 +11,7 @@
   const CURRENCY = /^(塊錢|塊|块钱|块|元|圓)/;
   const SMALL_PUNCT = { '﹐': '，', '﹑': '、', '﹒': '。', '﹔': '；', '﹕': '：', '﹖': '？', '﹗': '！' };
   // 名稱裡本來就有數字的，不能當成金額：店名、股票代號（0050）、「12月房租」的月份
-  const KEEP = /7-?ELEVEN|7[-－]11|85\s?度\s?C|3C|五十嵐|九份|(?<!\d)00\d{2,4}[A-Z]?(?![\d年])|(?<!\d)\d{1,2}月(?!\s*\d)/gi;
+  const KEEP = /[什十]一奉獻|什一|7-?ELEVEN|7[-－]11|85\s?度\s?C|3C|五十嵐|九份|(?<!\d)00\d{2,4}[A-Z]?(?![\d年])|(?<!\d)\d{1,2}月(?!\s*\d)/gi;
 
   // 中文數字 → 數字（一百五=150、兩萬三=23000、一百零五=105、3千5=3500）
   function cn2num(s) {
@@ -145,6 +145,22 @@
     return rules.map(r => ({ id: r.id, re: new RegExp(r.re, 'gi') }));
   }
 
+  // 回答「請問您的支付方式」：回傳支付 id；說「不一定」或講了好幾種是 ''（每筆再說）；聽不出來是 null；說信用卡但有好幾張是 'card?'
+  function payAnswer(text, pays) {
+    let s = String(text || '').trim().replace(/[。！!？?]+$/, '');
+    const hit = new Set();
+    for (const r of payRules(pays)) s = s.replace(r.re, () => { hit.add(r.id || 'card?'); return '，'; });
+    // 已經知道在回答支付，名稱有出現就算（「玉山銀行」「是玉山」）；長的先認，認過的拿掉
+    const flat = x => x.toLowerCase().replace(/\s+/g, '');
+    let rest = flat(s);
+    (pays || []).map(p => ({ id: p.id, n: flat(p.name).replace(/(信用卡|卡)$/, '') || flat(p.name) })).sort((a, b) => b.n.length - a.n.length)
+      .forEach(p => { if (rest.includes(p.n)) { hit.add(p.id); rest = rest.split(p.n).join('，'); } });
+    if (!hit.size && /信用卡/.test(rest)) hit.add('card?');
+    if (hit.size > 1) hit.delete('card?');
+    if (hit.size > 1 || (!hit.size && /不一定|不一樣|不同|都有|分開|混|每筆|跳過|略過|等一下再/.test(s))) return '';
+    return hit.size ? [...hit][0] : null;
+  }
+
   // pays：[{ id, name, kind }]，有給才認怎麼付；每筆的 pay 是 id，沒講是空的
   //   「晚餐三百刷玉山」只算那一筆；單獨說「現金」：前面還沒講的都算，前面都講過了就套用到後面
   // today：'YYYY-MM-DD'。沒講日期的 date 是 null；講了日期，後面的幾筆都跟著，直到講了別的日期
@@ -215,7 +231,7 @@
     return best ? best[1] : /菜$/.test(k) ? 'e1' : null;
   }
 
-  const api = { parse, cn2num, extraEnv };
+  const api = { parse, payAnswer, cn2num, extraEnv };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.EnvelopeVoice = api;
 })(this);

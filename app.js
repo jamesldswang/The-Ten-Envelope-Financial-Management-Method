@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.14.0';
+  const VERSION = '0.15.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -27,6 +27,8 @@
   // 自己新增的信封：id 是 x 開頭，{ id, name, amount, type: 'save'（存錢型才有）, hidden: true（隱藏才有）}
   // 只會隱藏、不會真的刪掉：舊帳還要找得到信封，別台同步時也才知道是隱藏了，不是還沒收到
   const isCustom = e => /^x[a-z0-9]+$/i.test(e.id);
+  // 預設多一個「什一奉獻」：和自己新增的信封一樣處理，不需要可以隱藏
+  const TITHE = 'xtithe', isTithe = e => e.id === TITHE || (isCustom(e) && /奉獻|什一/.test(e.name));
   const normEnvs = list => {
     const old = (Array.isArray(list) ? list : []).filter(e => e && typeof e === 'object'), seen = new Set();
     const ten = ENV_IDS.map((id, i) => { const o = old.find(e => e.id === id) || {}; return { id, name: String(o.name || ENVS[i][0]), amount: +o.amount || 0 }; });
@@ -47,9 +49,10 @@
     e6: '衣服、褲子、鞋、包包、保養品、化妝品、衛生紙、洗髮精、沐浴乳、洗衣精、日用品、剪髮、美髮',
     e7: '書、課程、學費、補習、文具、講座',
     e8: '看診、掛號、診所、醫院、藥、保費、保險、牙醫、健檢、眼鏡',
-    e9: '紅包、禮金、禮物、稅、罰單、捐款、奉獻、什一、手續費',
+    e9: '紅包、禮金、禮物、稅、罰單、捐款、手續費',
     e10: '存款、定存、儲蓄、存錢、投資、定期定額、ETF、基金、股票、債券、退休金',
   };
+  DEFAULT_ITEMS[TITHE] = '奉獻、什一奉獻、十一奉獻、什一';
   const BUILTIN_ITEMS = Object.entries(DEFAULT_ITEMS).flatMap(([id, s]) => s.split('、').map(k => [k, id]));
 
   // ---------- 資料 ----------
@@ -81,7 +84,15 @@
   }
   let data;
   try { data = normBudget(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch { data = normBudget(null); }
+  // 還沒有奉獻信封就加上（連著的試算表是舊版程式時先不加）；已經自己加過的不重複
+  function addTithe(d) {
+    if (d.envelopes.some(isTithe)) return;
+    d.envelopes = normEnvs([...d.envelopes, { id: TITHE, name: '什一奉獻', amount: 0 }]);
+    Object.keys(d.items).forEach(n => { if (d.items[n] === 'e9' && /^(什一|十一)?奉獻$|^什一$/.test(n.trim())) delete d.items[n]; }); // 以前歸在雜支的，改歸這裡
+  }
+  const ensureTithe = () => { if (!syncCfg || base.envs) addTithe(data); };
   function save() {
+    ensureTithe();
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { toast('儲存失敗：' + e.message); }
     renderAll();
     scheduleSync();
@@ -98,7 +109,7 @@
     if (!k) return null;
     const shown = (envs || data.envelopes).filter(e => !e.hidden);
     const learned = Object.entries(items || data.items).filter(([, id]) => shown.some(e => e.id === id)).map(([n, id]) => [itemKey(n), id]);
-    const all = [...learned, ...shown.filter(isCustom).map(e => [itemKey(e.name), e.id]), ...BUILTIN_ITEMS.map(([n, id]) => [itemKey(n), id])];
+    const all = [...learned, ...shown.filter(isCustom).map(e => [itemKey(e.name), e.id]), ...BUILTIN_ITEMS.map(([n, id]) => [itemKey(n), id === TITHE ? (shown.find(isTithe) || { id: 'e9' }).id : id])];
     const exact = all.find(([n]) => n === k);
     if (exact) return exact[1];
     let best = null;
@@ -145,6 +156,7 @@
     if (!shownPays().some(p => p.id === payPick)) payPick = '';
     $('#bPay').innerHTML = '<b>怎麼付？</b>' + payChips(payPick) + (shownPays().some(p => p.kind === 'card') ? '' : '<button type="button" class="linkish" data-paynew>＋ 加信用卡</button>');
     $('#vPayChips').innerHTML = payChips('');
+    renderBatch();
     renderCards();
     const sig = JSON.stringify(data.pays);
     if (sig === paySig) return; // 設定頁正在改的欄位不要重畫
@@ -301,7 +313,7 @@
       (syncCfg && syncState.ok === false ? `<br><button class="linkish" id="syWarn">⚠ 未同步（點我重試）</button>` : '');
   }
 
-  const envHint = e => (isCustom(e) ? (e.type === 'save' ? '存錢，不算花費' : '') : ENVS[ENV_IDS.indexOf(e.id)][2]) + (e.hidden ? '（已隱藏）' : '');
+  const envHint = e => (isCustom(e) ? (e.id === TITHE ? '收入的十分之一' : e.type === 'save' ? '存錢，不算花費' : '') : ENVS[ENV_IDS.indexOf(e.id)][2]) + (e.hidden ? '（已隱藏）' : '');
   function renderBudget() {
     const ym = viewYm, { plan, spent } = monthStats(ym), el = monthElapsed(ym);
     $('#bMonth').textContent = ymLabel(ym) + (ym === thisYm() ? '' : ym < thisYm() ? '（已過）' : '（未來）');
@@ -384,6 +396,7 @@
 
   let envOpts = '';
   function renderAll() {
+    ensureTithe();
     const opts = envOptions();
     if (opts !== envOpts) {
       envOpts = opts;
@@ -458,13 +471,14 @@
 
   // ---------- 用說的記帳（解析在 voice.js） ----------
   // 文字框是來源：麥克風辨識出來的字、手機鍵盤的麥克風、打字都進這裡，拆成幾筆後讓使用者確認再記
+  let vPayAll = '';
   let vRows = [], vEdits = {}; // vEdits：使用者在清單改過的欄位，記在那一句話上，繼續說也不會被洗掉
   function vParse() {
     const seen = {};
     vRows = EnvelopeVoice.parse($('#vText').value, today(), shownPays()).map(it => {
       const n = seen[it.raw] = (seen[it.raw] || 0) + 1, key = it.raw + '#' + n;
       const env = it.income ? 'skip' : guessEnv(it.name) || '';
-      return { key, income: it.income, note: it.name, amount: it.amount, env, pay: it.pay, date: it.date || $('#bDate').value || today(), ...vEdits[key] };
+      return { key, income: it.income, note: it.name, amount: it.amount, env, pay: it.pay || vPayAll, date: it.date || $('#bDate').value || today(), ...vEdits[key] };
     });
     $('#vRows').innerHTML = vRows.map((r, i) => `<div class="vrow" data-i="${i}">
       <div class="row"><input data-f="note" class="grow" value="${esc(r.note)}" placeholder="品項" aria-label="第 ${i + 1} 筆品項">
@@ -475,8 +489,22 @@
       ${r.income ? '<div class="muted">收入不會記進信封，請到「分配」加。真的要記就選一個信封。</div>' : ''}</div>`).join('');
     $('#vRows').querySelectorAll('[data-f=env]').forEach((s, i) => { s.value = vRows[i].env; if (!s.value) vRows[i].env = ''; });
     $('#vRows').querySelectorAll('[data-f=pay]').forEach((s, i) => { s.value = vRows[i].pay; if (!s.value) vRows[i].pay = ''; });
+    renderBatch();
     vSummary();
   }
+  // 這一批都怎麼付：開始說之前先問；某一筆另外講了就照那一筆
+  function renderBatch() {
+    if (!shownPays().some(p => p.id === vPayAll)) vPayAll = '';
+    $('#vBatch').innerHTML = '<b>這批怎麼付？</b>' + payChips(vPayAll);
+    $('#vBatch').hidden = !vPayAll && vRows.length > 0; // 沒選又已經有清單：下面會問還沒說的
+  }
+  $('#vBatch').addEventListener('click', e => {
+    const b = e.target.closest('[data-pay]');
+    if (!b) return;
+    vPayAll = b.dataset.pay;
+    vParse();
+    if (asking) micBegin();
+  });
   const vPicked = () => vRows.filter(r => r.env !== 'skip');
   // 這幾筆記下去會超支的信封
   function vOvers(rows) {
@@ -543,7 +571,7 @@
     vClear();
     syncAdded();
   });
-  function vClear() { $('#vText').value = ''; vEdits = {}; vParse(); }
+  function vClear() { $('#vText').value = ''; vEdits = {}; vPayAll = ''; vParse(); }
   $('#vClear').addEventListener('click', () => { micStop(); vClear(); });
   function vOpen(on) {
     $('#vBox').hidden = !on;
@@ -553,20 +581,62 @@
   $('#vToggle').addEventListener('click', () => {
     const on = $('#vBox').hidden;
     vOpen(on);
-    if (on) { vParse(); micStart(); } else micStop();
+    if (on) { vParse(); vStart(); } else micStop();
   });
 
   // 瀏覽器內建語音辨識（Chrome 用 Google、Edge 用 Microsoft，需要網路）
   let rec = null; // 正在聽的那一個；停止後它晚到的結果一律不收
   const MIC_DONE = /(說完了|完成|結束|好了)[。！!，,\s]*$/;
+  let talk = null; // 正在出聲說的那一句；說的時候不聽，免得聽到自己的聲音
+  let asking = 0; // 正在問支付方式（第幾次問）；0 是在記帳
+  let noTalk = false; // 出聲後開不了麥克風的瀏覽器：之後直接聽，不先問
+  const ASK = '請問您的支付方式？';
+  function speak(text, next) {
+    const S = window.speechSynthesis, me = talk = {};
+    const done = () => { if (talk !== me) return; clearTimeout(me.timer); talk = null; next(); };
+    micUi('🔊 ' + text);
+    if (!S || !window.SpeechSynthesisUtterance) { done(); return; }
+    me.u = new SpeechSynthesisUtterance(text); // 留著參照，不然有的瀏覽器不會通知說完了
+    me.u.lang = 'zh-TW';
+    me.u.onend = me.u.onerror = done;
+    me.timer = setTimeout(() => { S.cancel(); done(); }, 7000); // 沒有通知說完也要繼續
+    S.speak(me.u);
+  }
+  // 一批的開頭：先問怎麼付，再說「開始記帳」；已經選好或接著說就直接聽
+  function vStart() {
+    if (vPayAll || noTalk || $('#vText').value.trim() || !(window.SpeechRecognition || window.webkitSpeechRecognition)) { micStart(); return; }
+    askPay(1, ASK);
+  }
+  function askPay(n, text) {
+    micStop();
+    asking = n;
+    speak(text, () => micStart(text));
+  }
+  function micBegin() {
+    micStop();
+    speak((vPayAll ? payOf(vPayAll).name + '，' : '') + '開始記帳', () => micStart('開始記帳，請說（說「完成」就停止）'));
+  }
+  // 回答支付方式；回傳 true 表示其實已經在說帳目，照常收下
+  function vAnswer(t) {
+    if (EnvelopeVoice.parse(t, today(), shownPays()).some(i => i.amount > 0)) { asking = 0; return true; }
+    const id = EnvelopeVoice.payAnswer(t, shownPays());
+    if (id && id !== 'card?') vPayAll = id;
+    else if (id === null && MIC_DONE.test(t)) { micStop('已停止'); return false; }
+    else if (id !== '' && asking < 2) { askPay(2, id ? '請問是哪一張信用卡？' : '沒聽清楚，請再說一次支付方式'); return false; }
+    vParse(); // 問兩次還聽不出來就先記帳，清單會再問
+    micBegin();
+    return false;
+  }
   function micUi(msg) {
-    $('#vMic').classList.toggle('on', !!rec);
-    $('#vMic').textContent = rec ? '■ 停止' : '🎤 開始說';
+    $('#vMic').classList.toggle('on', !!(rec || talk));
+    $('#vMic').textContent = rec || talk ? '■ 停止' : '🎤 開始說';
     $('#vStatus').textContent = msg || (rec ? '聆聽中…' : '');
   }
   function micStop(msg) {
     const r = rec;
     rec = null;
+    asking = 0;
+    if (talk) { clearTimeout(talk.timer); talk = null; if (window.speechSynthesis) speechSynthesis.cancel(); }
     if (r) try { r.abort(); } catch {}
     micUi(msg);
   }
@@ -577,7 +647,7 @@
     box.value += (box.value && !/[，,。\n]\s*$/.test(box.value) ? '，' : '') + t;
     vParse();
   }
-  function micStart() {
+  function micStart(hint) { // hint：剛出聲說的話，還沒開口前留在畫面上
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) { micUi('這個瀏覽器不支援語音辨識，請點文字框，用鍵盤上的麥克風說'); return; }
     const r = new SR();
@@ -593,21 +663,23 @@
         const t = e.results[i][0].transcript;
         if (!e.results[i].isFinal) { interim += t; continue; }
         used = i + 1;
+        if (asking && !vAnswer(t)) return;
         vAppend(t.replace(MIC_DONE, ''));
         if (MIC_DONE.test(t)) { micStop('說完了，確認後按「記下」'); return; }
       }
-      $('#vStatus').textContent = interim || '聆聽中…';
+      $('#vStatus').textContent = interim || (asking && hint) || '聆聽中…';
     };
     r.onerror = e => {
       if (rec !== r || e.error === 'no-speech' || e.error === 'aborted') return;
-      micStop({ 'not-allowed': '沒有麥克風權限，請在瀏覽器的網站設定允許麥克風', 'service-not-allowed': '這裡不能用語音辨識，請點文字框，用鍵盤上的麥克風說',
+      if (hint && e.error === 'not-allowed') noTalk = true;
+      micStop({ 'not-allowed': '沒有麥克風權限，請在瀏覽器的網站設定允許麥克風' + (hint ? '；已經允許的話，再按一次「開始說」' : ''), 'service-not-allowed': '這裡不能用語音辨識，請點文字框，用鍵盤上的麥克風說',
         'audio-capture': '找不到麥克風', network: '語音辨識需要網路' }[e.error] || '語音辨識錯誤：' + e.error);
     };
     r.onend = () => { if (rec === r) try { r.start(); } catch { micStop('已停止，再按一次繼續說'); } }; // 停頓久了會自己結束：接著聽
     rec = r;
-    try { r.start(); micUi(); } catch (e) { micStop('無法啟動麥克風：' + e.message); }
+    try { r.start(); micUi(hint); } catch (e) { micStop('無法啟動麥克風：' + e.message); }
   }
-  $('#vMic').addEventListener('click', () => { if (rec) micStop(); else micStart(); });
+  $('#vMic').addEventListener('click', () => { if (rec || talk) micStop(); else vStart(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) micStop(); }); // 切到別的畫面就不再聽
 
   function deleteTx(id) {
@@ -664,7 +736,7 @@
       <filter id="pieSh" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#000" flood-opacity=".4"/></filter></defs>${rooms}${slices}<circle class="ring0" cx="${CX}" cy="${CY}" r="${RING}"/><circle class="ring" cx="${CX}" cy="${CY}" r="${RING}"/>${nums}${leads}</svg>`;
   }
   const ICONS = ['🍚', '🚗', '💡', '🏠', '🎬', '👕', '📚', '🏥', '🧾', '🐷'];
-  const envIcon = e => isCustom(e) ? (isSave(e.id) ? '💰' : '✉️') : ICONS[ENV_IDS.indexOf(e.id)];
+  const envIcon = e => isTithe(e) ? '🙏' : isCustom(e) ? (isSave(e.id) ? '💰' : '✉️') : ICONS[ENV_IDS.indexOf(e.id)];
 
   const pct = (v, sum) => { const n = v / sum * 100; return n > 0 && n < 1 ? '不到 1%' : Math.round(n) + '%'; };
   // 單一信封：近 6 個月花費對照預算；點一個月，數字和品項排行就換成那個月
@@ -863,8 +935,10 @@
     updateAllocMsg();
   });
   $('#bSuggest').addEventListener('click', () => {
-    const { income, alloc } = setupValues();
+    const { income, alloc } = setupValues(), tithe = draftEnvs.find(e => e.id === TITHE && !e.hidden);
     if (!income) { toast('先填每月可用收入'); $('#bIncomes [data-iamt]').focus(); return; }
+    // 什一奉獻還沒填就建議收入的 10%
+    if (tithe && !alloc[TITHE]) $(`[data-amt="${TITHE}"]`).value = alloc[TITHE] = Math.round(income / 10);
     // 自己新增的信封沒有建議比例：金額照填的，剩下的再按比例分
     const avail = income - draftEnvs.filter(e => isCustom(e) && !e.hidden).reduce((s, e) => s + alloc[e.id], 0);
     if (avail <= 0) { toast('自己新增的信封已經把收入分完了，先把金額調低'); return; }
@@ -1216,6 +1290,7 @@
         next.tx.forEach(t => { if (!t.pay && kept.get(t.id)) t.pay = kept.get(t.id); });
       }
       next.pays = EnvelopePay.mergePays(next.pays, data.pays);
+      if (S.envs) addTithe(next);
       const replaced = joined && nowShape.settings.setupAt > 0 && stable(nowShape.settings) !== stable(S.settings);
       if (joined) setupDirty = false; // 分配頁打到一半的也換成家裡的，免得之後按儲存又蓋掉
       base = S;

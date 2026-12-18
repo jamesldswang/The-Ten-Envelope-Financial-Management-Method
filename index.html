@@ -204,13 +204,14 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
         <button id="vToggle">🎤 用說的</button>
       </div>
       <div id="vBox" hidden>
+        <div id="vBatch" class="pays" role="group" aria-label="這批怎麼付"></div>
         <textarea id="vText" rows="3" placeholder="例如：昨天晚餐三百刷玉山，停車五十現金" aria-label="說的內容"></textarea>
         <div class="row">
           <button id="vMic">🎤 開始說</button>
           <span id="vStatus" class="grow muted" role="status"></span>
           <button id="vClear">清除</button>
         </div>
-        <p class="muted" style="margin:8px 0">一次可以說好幾筆，也可以說怎麼付（例如「晚餐三百刷玉山」），說「完成」就停止。也可以點文字框，用鍵盤的麥克風說或打字。麥克風需要網路，聲音由瀏覽器的語音服務（Google、Microsoft 等）辨識。</p>
+        <p class="muted" style="margin:8px 0">會先出聲問支付方式，回答後聽到「開始記帳」就可以一次說好幾筆，說「完成」就停止。某一筆付法不同，直接說「晚餐三百刷玉山」；每筆都不同就回答「不一定」。也可以點文字框，用鍵盤的麥克風說或打字。麥克風需要網路，聲音由瀏覽器的語音服務（Google、Microsoft 等）辨識。</p>
         <div id="vRows"></div>
         <div id="vPay" hidden><p id="vPayAsk" class="warnline" style="margin:8px 0 4px"></p><div id="vPayChips" class="pays" role="group" aria-label="還沒說的怎麼付"></div></div>
         <div class="row" style="margin-top:8px">
@@ -252,7 +253,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
     </div>
     <div class="card">
       <h2 id="setupTitle">收入與信封分配</h2>
-      <p class="muted" style="margin-top:0">發薪日先把收入分進信封，每個信封專款專用、花完就停。內建 10 個，不夠可以自己新增。名稱、金額、比例都能改（比例是佔收入的幾 %，填一個另一個會自動算），改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
+      <p class="muted" style="margin-top:0">發薪日先把收入分進信封，每個信封專款專用、花完就停。內建 10 個加上「什一奉獻」，不需要的可以按 ✕ 隱藏，不夠可以自己新增。名稱、金額、比例都能改（比例是佔收入的幾 %，填一個另一個會自動算），改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
       <div class="row" style="margin-bottom:6px">
         <b class="grow">每月可用收入</b>
         <span>合計 <b id="bIncomeTotal">$0</b></span>
