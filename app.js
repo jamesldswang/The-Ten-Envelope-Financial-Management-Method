@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.15.1';
+  const VERSION = '0.15.2';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -152,10 +152,11 @@
   const payTag = t => payOf(t.pay) ? `<span class="muted">・${esc(payOf(t.pay).name)}</span>` : '';
   let payPick = '', paySig = ''; // payPick：記一筆選的支付，每次記完清掉，下一筆再問
   const payChips = on => shownPays().map(p => `<button type="button" data-pay="${p.id}" aria-pressed="${p.id === on}">${esc(p.name)}</button>`).join('');
+  const CARD_LINK = '<button type="button" class="linkish" data-paynew>＋ 加信用卡</button>';
   function renderPays() {
     if (!shownPays().some(p => p.id === payPick)) payPick = '';
-    $('#bPay').innerHTML = '<b>怎麼付？</b>' + payChips(payPick) + (shownPays().some(p => p.kind === 'card') ? '' : '<button type="button" class="linkish" data-paynew>＋ 加信用卡</button>');
-    $('#vPayChips').innerHTML = payChips('');
+    $('#bPay').innerHTML = '<b>怎麼付？</b>' + payChips(payPick) + (shownPays().some(p => p.kind === 'card') ? '' : CARD_LINK);
+    $('#vPayChips').innerHTML = payChips('') + CARD_LINK;
     renderBatch();
     renderCards();
     const sig = JSON.stringify(data.pays);
@@ -471,7 +472,7 @@
 
   // ---------- 用說的記帳（解析在 voice.js） ----------
   // 文字框是來源：麥克風辨識出來的字、手機鍵盤的麥克風、打字都進這裡，拆成幾筆後讓使用者確認再記
-  let vPayAll = '';
+  let vPayAll = '', newCard = ''; // newCard：剛講到、還沒加過的信用卡，正在問要不要新增
   let vRows = [], vEdits = {}; // vEdits：使用者在清單改過的欄位，記在那一句話上，繼續說也不會被洗掉
   function vParse() {
     const seen = {};
@@ -495,10 +496,24 @@
   // 這一批都怎麼付：開始說之前先問；某一筆另外講了就照那一筆
   function renderBatch() {
     if (!shownPays().some(p => p.id === vPayAll)) vPayAll = '';
-    $('#vBatch').innerHTML = '<b>這批怎麼付？</b>' + payChips(vPayAll);
+    $('#vBatch').innerHTML = '<b>這批怎麼付？</b>' + payChips(vPayAll) + (newCard ? `<button type="button" data-newcard="${esc(newCard)}">＋ 新增 ${esc(newCard)}信用卡</button>` : CARD_LINK);
     $('#vBatch').hidden = !vPayAll && vRows.length > 0; // 沒選又已經有清單：下面會問還沒說的
   }
+  // 用說的或點一下就新增一張信用卡，這批就用它；以前隱藏過的就恢復
+  function addCard(name) {
+    const old = payTaken(name), id = old ? old.id : 'y' + uid(), ask = asking;
+    newCard = '';
+    if (!old || old.hidden) withUndo(`已新增「${name}」，結帳日和扣款日之後到設定填`, () => {
+      data.pays = EnvelopePay.mergePays(data.pays, [{ ...(old || { id, name, kind: 'card' }), hidden: false, at: Date.now() }]);
+    });
+    vPayAll = id;
+    vParse();
+    if (ask) micBegin();
+  }
   $('#vBatch').addEventListener('click', e => {
+    if (e.target.closest('[data-paynew]')) { micEnd(); goPays(); return; }
+    const c = e.target.closest('[data-newcard]');
+    if (c) { addCard(c.dataset.newcard); return; }
     const b = e.target.closest('[data-pay]');
     if (!b) return;
     vPayAll = b.dataset.pay;
@@ -546,6 +561,7 @@
     vSummary();
   });
   $('#vPay').addEventListener('click', e => {
+    if (e.target.closest('[data-paynew]')) { micEnd(); goPays(); return; }
     const b = e.target.closest('[data-pay]');
     if (!b) return;
     vPicked().filter(r => !r.pay).forEach(r => { vEdits[r.key] = { ...vEdits[r.key], pay: b.dataset.pay }; });
@@ -612,24 +628,34 @@
     if (vPayAll || noTalk || $('#vText').value.trim() || !(window.SpeechRecognition || window.webkitSpeechRecognition)) { micStart(); return; }
     askPay(1, ASK);
   }
-  function askPay(n, text) {
+  function askPay(n, text, card = '') {
     micStop();
     asking = n;
+    newCard = card;
+    renderBatch();
     speak(text, () => micStart(text));
   }
-  function micBegin() {
+  function micBegin(missed) { // missed：問了還是不知道怎麼付
     micStop();
-    speak((vPayAll ? payOf(vPayAll).name + '，' : '') + '開始記帳', () => micStart('開始記帳，請說（說「完成」就停止）'));
+    newCard = '';
+    renderBatch();
+    speak((vPayAll ? payOf(vPayAll).name + '，' : missed ? '支付方式等一下再選，' : '') + '開始記帳', () => micStart('開始記帳，請說（說「完成」就停止）'));
   }
   // 回答支付方式；回傳 true 表示其實已經在說帳目，照常收下
   function vAnswer(t) {
     if (EnvelopeVoice.parse(t, today(), shownPays()).some(i => i.amount > 0)) { asking = 0; return true; }
     const id = EnvelopeVoice.payAnswer(t, shownPays());
+    if (newCard && !(id && id !== 'card?' && id.card !== newCard)) { // 剛問「要新增嗎？」
+      const card = newCard;
+      if (/不|別|取消/.test(t)) { askPay(2, '請問要用哪一種支付方式？'); return false; }
+      if ((id && id.card) || /要|好|對|是|可以|新增|嗯|恩|ok|yes/i.test(t)) { addCard(card); return false; }
+    }
+    if (id && id.card) { askPay(2, `還沒有${id.card}信用卡，要新增嗎？`, id.card); return false; }
     if (id && id !== 'card?') vPayAll = id;
     else if (id === null && MIC_DONE.test(t)) { micStop('已停止'); return false; }
     else if (id !== '' && asking < 2) { askPay(2, id ? '請問是哪一張信用卡？' : '沒聽清楚，請再說一次支付方式'); return false; }
     vParse(); // 問兩次還聽不出來就先記帳，清單會再問
-    micBegin();
+    micBegin(id !== '' && !vPayAll);
     return false;
   }
   function micUi(msg) {

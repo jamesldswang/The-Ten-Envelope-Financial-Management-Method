@@ -145,20 +145,36 @@
     return rules.map(r => ({ id: r.id, re: new RegExp(r.re, 'gi') }));
   }
 
-  // 回答「請問您的支付方式」：回傳支付 id；說「不一定」或講了好幾種是 ''（每筆再說）；聽不出來是 null；說信用卡但有好幾張是 'card?'
+  // 回答裡講的卡名：「我要用國泰世華信用卡支付」→ 國泰世華；沒講是哪張是 ''
+  const BANK = /國泰世華|國泰|玉山|中國信託|中信|台新|臺新|台北富邦|富邦|永豐|聯邦|星展|花旗|匯豐|滙豐|兆豐|華南|彰化銀行|彰銀|第一銀行|一銀|合作金庫|合庫|新光|遠東|凱基|元大|王道|將來銀行|樂天|渣打|上海商銀|台灣銀行|臺灣銀行|土地銀行|土銀|台中銀行|美國運通/;
+  function cardName(text) {
+    const s = text.replace(/[，,。！!？?\s]/g, ''), bank = s.match(BANK);
+    if (!/信用卡|[^刷]卡/.test(s) && !bank) return '';
+    const n = s.replace(/^(?:我|要|想|都|全部|就|是|請|這批|這次|使用|用|刷|以)+/, '').replace(/(?:來|支付|付款|付錢|付|刷卡|刷|結帳|吧|好了|喔|哦|啦|的)+$/, '').replace(/(?:銀行)?(?:信用卡|卡)$/, '').replace(/(?:銀行|的)$/, '');
+    if (/悠遊|一卡通|金融|簽帳|^[沒不]|新增|[這那哪幾張]/.test(n)) return '';
+    return n.length >= 2 && n.length <= 12 ? n : bank ? bank[0] : '';
+  }
+  // 回答「請問您的支付方式」：回傳支付 id；說「不一定」或講了好幾種是 ''（每筆再說）；聽不出來是 null；
+  // 說信用卡但不知道哪張是 'card?'；講了還沒加過的卡是 { card: 名稱 }
   function payAnswer(text, pays) {
-    let s = String(text || '').trim().replace(/[。！!？?]+$/, '');
-    const hit = new Set();
-    for (const r of payRules(pays)) s = s.replace(r.re, () => { hit.add(r.id || 'card?'); return '，'; });
+    const orig = String(text || '').trim().replace(/[。！!？?]+$/, ''), hit = new Set(), rules = payRules(pays);
+    const generic = rules.pop(); // 最後一條是只說「刷卡」
+    let s = orig;
+    for (const r of rules) s = s.replace(r.re, () => { hit.add(r.id); return '，'; });
     // 已經知道在回答支付，名稱有出現就算（「玉山銀行」「是玉山」）；長的先認，認過的拿掉
-    const flat = x => x.toLowerCase().replace(/\s+/g, '');
+    const flat = x => x.toLowerCase().replace(/\s+/g, ''), core = p => flat(p.name).replace(/(信用卡|卡)$/, '') || flat(p.name);
     let rest = flat(s);
-    (pays || []).map(p => ({ id: p.id, n: flat(p.name).replace(/(信用卡|卡)$/, '') || flat(p.name) })).sort((a, b) => b.n.length - a.n.length)
+    (pays || []).map(p => ({ id: p.id, n: core(p) })).sort((a, b) => b.n.length - a.n.length)
       .forEach(p => { if (rest.includes(p.n)) { hit.add(p.id); rest = rest.split(p.n).join('，'); } });
-    if (!hit.size && /信用卡/.test(rest)) hit.add('card?');
-    if (hit.size > 1) hit.delete('card?');
     if (hit.size > 1 || (!hit.size && /不一定|不一樣|不同|都有|分開|混|每筆|跳過|略過|等一下再/.test(s))) return '';
-    return hit.size ? [...hit][0] : null;
+    if (hit.size) return [...hit][0];
+    const cards = (pays || []).filter(p => p.kind === 'card'), name = cardName(orig);
+    if (name) { // 說「國泰」而卡片叫「國泰世華」：只有一張對得上就是它
+      const near = cards.filter(p => core(p).startsWith(flat(name)));
+      return near.length === 1 ? near[0].id : near.length ? 'card?' : { card: name };
+    }
+    if (/信用卡/.test(orig) || (generic && orig.search(generic.re) >= 0)) return cards.length === 1 ? cards[0].id : 'card?';
+    return null;
   }
 
   // pays：[{ id, name, kind }]，有給才認怎麼付；每筆的 pay 是 id，沒講是空的
@@ -199,6 +215,11 @@
           merged[merged.length - 1] = last.replace(/輕食$/, '70');
           merged.push(p);
           continue;
+        }
+        // 「雞胸肉，雞腿排80」：兩個都是吃的用的，就是漏了前一筆的金額，不要黏成一筆（「午餐，牛肉麵」「麥當勞，漢堡」還是同一筆）
+        if (prev && prev.amount === null && payIn(last) === undefined && extraEnv(prev.name) && !/麥當勞|肯德基|星巴克|小七|餐廳|自助餐|小吃|火鍋|滷味|[早午晚]餐|宵夜|[店家攤行]$/.test(prev.name)) {
+          const next = splitRun(p).map(parseItem)[0];
+          if (next && next.amount > 0 && extraEnv(next.name)) { merged.push(p); continue; }
         }
         if (payOnly(p) && (!prev || prev.amount !== null || payOnly(merged[merged.length - 1]))) { merged.push(p); continue; }
         if (merged.length && payOnly(merged[merged.length - 1])) { merged.push(p); continue; }

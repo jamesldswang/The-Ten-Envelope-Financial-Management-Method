@@ -243,6 +243,16 @@ async function run(w, d) {
     V('vMic').click(); d.querySelector('#vBatch [data-pay=p3]').click(); ok(said.pop() === 'Google Pay，開始記帳' && batch() === 'Google Pay', '用點的也可以回答'); spoken();
     V('vClear').click(); V('vMic').click(); const u0 = utter, s0 = starts; hush = 0; V('vMic').click(); u0.onend(); ok(hush === 1 && starts === s0 && !V('vMic').classList.contains('on'), '問到一半按停止就安靜');
     V('vMic').click(); spoken(); const n9 = said.length; say(['晚餐三百刷卡']); ok(rowsV().length === 1 && said.length === n9 && sr.live, '沒回答直接說帳目也收'); V('vClear').click(); V('vToggle').click();
+    // 還沒加過的信用卡：問要不要新增
+    V('vMic').click(); spoken(); say(['國泰世華信用卡支付']);
+    ok(/還沒有國泰世華信用卡，要新增嗎/.test(said[said.length - 1]) && d.querySelector('[data-newcard]'), '講到沒有的卡：問要不要新增');
+    spoken(); say(['要']); ok(batch() === '國泰世華' && said[said.length - 1] === '國泰世華，開始記帳' && bud().pays.some(p => p.name === '國泰世華' && p.kind === 'card'), '說「要」就新增並套用');
+    spoken(); say(['雞腿排八十']); ok(d.querySelector('#vRows [data-f=pay]').selectedOptions[0].textContent === '國泰世華', '整批用剛新增的卡');
+    V('vMic').click(); V('vClear').click(); V('vMic').click(); spoken(); say(['台新信用卡']); spoken(); say(['不要']); ok(/哪一種/.test(said[said.length - 1]) && !bud().pays.some(p => p.name === '台新') && !d.querySelector('[data-newcard]'), '說「不要」就再問，不新增');
+    spoken(); say(['嗯嗯']); ok(/等一下再選，開始記帳/.test(said[said.length - 1]), '還是聽不出來會講清楚');
+    V('vMic').click(); V('vClear').click(); V('vMic').click(); spoken(); say(['台新信用卡']); d.querySelector('[data-newcard]').click(); ok(batch() === '台新', '用點的也能新增');
+    V('vMic').click(); V('vClear').click();
+    { const b = bud(); b.pays = b.pays.filter(p => !/國泰世華|台新/.test(p.name)); w.localStorage.setItem('envelope-budget', JSON.stringify(b)); }
     // 語音服務聽到一半沒下文：聽到的要收下，並接著聽
     const direct = () => { V('vClear').click(); d.querySelector('#vBatch [data-pay=p1]').click(); V('vMic').click(); };
     direct(); say(['無糖豆漿']); let h = sr; say(['無糖豆漿'], ['105', false]); await sleep(3400);
