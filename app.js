@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.15.0';
+  const VERSION = '0.15.1';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -533,7 +533,10 @@
     $('#vAdd').disabled = !rows.length;
   }
   $('#vText').addEventListener('input', vParse);
-  $('#vRows').addEventListener('focusin', () => micStop()); // 開始改清單就停止聽，免得改到一半被重畫
+  $('#vRows').addEventListener('focusin', e => {
+    const f = e.target.dataset.f, i = e.target.closest('.vrow').dataset.i;
+    if ((rec || talk) && micEnd()) { const x = $(`#vRows [data-i="${i}"] [data-f=${f}]`); if (x) x.focus(); } // 清單重畫了，回到剛點的那格
+  }); // 開始改清單就停止聽，免得改到一半被重畫
   $('#vRows').addEventListener('input', e => {
     const f = e.target.dataset.f, el = e.target.closest('.vrow');
     if (!f || !el) return;
@@ -549,6 +552,7 @@
     vParse();
   });
   $('#vAdd').addEventListener('click', () => {
+    if (micEnd()) { toast('剛說的也加進來了，確認後再按一次'); return; }
     const rows = vPicked();
     if (!rows.length) return;
     const bad = vRows.findIndex(r => r.env !== 'skip' && (!(r.amount > 0) || !r.env || !r.pay));
@@ -587,6 +591,7 @@
   // 瀏覽器內建語音辨識（Chrome 用 Google、Edge 用 Microsoft，需要網路）
   let rec = null; // 正在聽的那一個；停止後它晚到的結果一律不收
   const MIC_DONE = /(說完了|完成|結束|好了)[。！!，,\s]*$/;
+  let micRest = '', micGuard = 0, micFails = 0; // 聽到但還沒收的字、沒下文時重新聽的計時、連續斷網次數
   let talk = null; // 正在出聲說的那一句；說的時候不聽，免得聽到自己的聲音
   let asking = 0; // 正在問支付方式（第幾次問）；0 是在記帳
   let noTalk = false; // 出聲後開不了麥克風的瀏覽器：之後直接聽，不先問
@@ -636,6 +641,9 @@
     const r = rec;
     rec = null;
     asking = 0;
+    micRest = '';
+    micFails = 0;
+    clearTimeout(micGuard);
     if (talk) { clearTimeout(talk.timer); talk = null; if (window.speechSynthesis) speechSynthesis.cancel(); }
     if (r) try { r.abort(); } catch {}
     micUi(msg);
@@ -655,32 +663,66 @@
     r.lang = 'zh-TW';
     r.interimResults = true;
     r.continuous = !/Android/i.test(navigator.userAgent); // Android 連續模式會把同一句重複送出，改成一句一輪、自動接著聽
+    // 收下一句；回傳 false 表示這一輪到此為止
+    const take = t => {
+      micRest = '';
+      if (asking && !vAnswer(t)) return false;
+      vAppend(t.replace(MIC_DONE, ''));
+      if (MIC_DONE.test(t)) { micStop('說完了，確認後按「記下」'); return false; }
+      return true;
+    };
+    // 語音服務有時聽到一半就沒下文（也不會通知）：聽到的先收下，換一個新的接著聽
+    const watch = () => {
+      clearTimeout(micGuard);
+      micGuard = setTimeout(() => {
+        if (rec !== r || (micRest && !take(micRest)) || rec !== r) return;
+        rec = null;
+        try { r.abort(); } catch {}
+        micStart(asking ? hint : '');
+      }, micRest ? 3000 : 15000);
+    };
     r.onstart = () => { used = 0; };
     r.onresult = e => {
       if (rec !== r) return;
       let interim = '';
+      micFails = 0;
       for (let i = used; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
         if (!e.results[i].isFinal) { interim += t; continue; }
         used = i + 1;
-        if (asking && !vAnswer(t)) return;
-        vAppend(t.replace(MIC_DONE, ''));
-        if (MIC_DONE.test(t)) { micStop('說完了，確認後按「記下」'); return; }
+        if (!take(t)) return;
       }
+      if (interim !== micRest || !interim) { micRest = interim; watch(); }
       $('#vStatus').textContent = interim || (asking && hint) || '聆聽中…';
     };
     r.onerror = e => {
       if (rec !== r || e.error === 'no-speech' || e.error === 'aborted') return;
+      if (e.error === 'network' && ++micFails <= 3) return; // 網路閃一下：等 onend 再接著聽
       if (hint && e.error === 'not-allowed') noTalk = true;
-      micStop({ 'not-allowed': '沒有麥克風權限，請在瀏覽器的網站設定允許麥克風' + (hint ? '；已經允許的話，再按一次「開始說」' : ''), 'service-not-allowed': '這裡不能用語音辨識，請點文字框，用鍵盤上的麥克風說',
-        'audio-capture': '找不到麥克風', network: '語音辨識需要網路' }[e.error] || '語音辨識錯誤：' + e.error);
+      micEnd({ 'not-allowed': '沒有麥克風權限，請在瀏覽器的網站設定允許麥克風' + (hint ? '；已經允許的話，再按一次「開始說」' : ''), 'service-not-allowed': '這裡不能用語音辨識，請點文字框，用鍵盤上的麥克風說',
+        'audio-capture': '找不到麥克風', network: '語音辨識連不上網路，已說的都還在，再按一次繼續' }[e.error] || '語音辨識錯誤：' + e.error);
     };
-    r.onend = () => { if (rec === r) try { r.start(); } catch { micStop('已停止，再按一次繼續說'); } }; // 停頓久了會自己結束：接著聽
+    // 停頓久了會自己結束：還沒收的先收下，再接著聽
+    r.onend = () => {
+      if (rec !== r || (micRest && !take(micRest)) || rec !== r) return;
+      const again = () => {
+        if (rec !== r) return;
+        try { r.start(); watch(); micUi(asking ? hint : ''); } catch { micStop('已停止，再按一次繼續說'); }
+      };
+      if (micFails) { clearTimeout(micGuard); micGuard = setTimeout(again, 600 * micFails); } else again();
+    };
     rec = r;
-    try { r.start(); micUi(hint); } catch (e) { micStop('無法啟動麥克風：' + e.message); }
+    try { r.start(); watch(); micUi(hint); } catch (e) { micStop('無法啟動麥克風：' + e.message); }
   }
-  $('#vMic').addEventListener('click', () => { if (rec || talk) micStop(); else vStart(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) micStop(); }); // 切到別的畫面就不再聽
+  // 使用者停止：剛聽到、還沒收的也收下。回傳有沒有多收
+  function micEnd(msg) {
+    const t = asking ? '' : micRest.replace(MIC_DONE, '').trim();
+    micStop(msg);
+    if (t) vAppend(t);
+    return !!t;
+  }
+  $('#vMic').addEventListener('click', () => { if (rec || talk) micEnd(); else vStart(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) micEnd(); }); // 切到別的畫面就不再聽
 
   function deleteTx(id) {
     const t = data.tx.find(x => x.id === id);

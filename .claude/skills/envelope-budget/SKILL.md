@@ -67,6 +67,7 @@ description: 維護、除錯與擴充「信封理財」PWA（十個信封理財�
   - 品項歸錯信封 → `app.js` 的 `DEFAULT_ITEMS`（會出現在輸入建議）或 `voice.js` 的 `EXTRA`（不會出現在建議）。避免加單字的常見字，例如「水」會誤中「薪水」、「油」會誤中「油漆」
 - 麥克風：`rec` 是正在聽的辨識器，停止後晚到的結果不收；Android 不用 `continuous`，會重複送出同一句。
 - 整批先問支付：`vStart` → `askPay` 出聲問 → `vAnswer` → `micBegin` 說「開始記帳」→ 聽。出聲時一定不能同時聽（`talk` 和 `rec` 不會同時有），不然會聽到自己的聲音。這批的付法放 `vPayAll`，不要塞進文字框。
+- 語音服務可能一直不給 `isFinal`、也不通知結束：還沒收的字在 `micRest`，`micGuard` 到時間就收下並換新的辨識器。使用者停止要用 `micEnd`（會收下），`micStop` 會丟掉。
 - 無頭瀏覽器測不了真正的麥克風，改到 `micStart` 後要請使用者在手機實測。
 
 ## 測試

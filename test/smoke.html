@@ -243,6 +243,19 @@ async function run(w, d) {
     V('vMic').click(); d.querySelector('#vBatch [data-pay=p3]').click(); ok(said.pop() === 'Google Pay，開始記帳' && batch() === 'Google Pay', '用點的也可以回答'); spoken();
     V('vClear').click(); V('vMic').click(); const u0 = utter, s0 = starts; hush = 0; V('vMic').click(); u0.onend(); ok(hush === 1 && starts === s0 && !V('vMic').classList.contains('on'), '問到一半按停止就安靜');
     V('vMic').click(); spoken(); const n9 = said.length; say(['晚餐三百刷卡']); ok(rowsV().length === 1 && said.length === n9 && sr.live, '沒回答直接說帳目也收'); V('vClear').click(); V('vToggle').click();
+    // 語音服務聽到一半沒下文：聽到的要收下，並接著聽
+    const direct = () => { V('vClear').click(); d.querySelector('#vBatch [data-pay=p1]').click(); V('vMic').click(); };
+    direct(); say(['無糖豆漿']); let h = sr; say(['無糖豆漿'], ['105', false]); await sleep(3400);
+    ok(V('vText').value === '無糖豆漿，105' && sr !== h && !h.live && sr.live && /聆聽中/.test(V('vStatus').textContent), '卡住 3 秒：收下並換新的接著聽 ' + V('vText').value);
+    say(['雞蛋六十', false]); sr.onend(); ok(/雞蛋六十$/.test(V('vText').value) && sr.live, '自己結束時沒收的也收下');
+    say(['吐司四十', false]); V('vMic').click(); ok(/吐司四十$/.test(V('vText').value) && !sr.live, '按停止時沒收的也收下');
+    V('vMic').click(); say(['牛奶九十', false]); const b9 = bud().tx.length; V('vAdd').click(); ok(bud().tx.length === b9 && rowsV().length === 4 && /再按一次/.test(V('toastMsg').textContent), '按記下時沒收的先加進清單');
+    V('vMic').click(); let s9 = starts; sr.onerror({ error: 'network' }); sr.onend(); await sleep(800); ok(starts === s9 + 1 && sr.live, '網路閃一下會自己接著聽');
+    for (let i = 0; i < 3; i++) sr.onerror({ error: 'network' }); ok(/連不上網路/.test(V('vStatus').textContent) && rowsV().length === 4, '一直連不上才停，說過的都在');
+    V('vClear').click(); V('vMic').click(); spoken(); say(['現金']); spoken();
+    for (let i = 1; i <= 25; i++) { sr.onresult({ results: [Object.assign([{ transcript: `品項${'甲乙丙丁戊己庚辛壬癸'[i % 10]}${i + 100}` }], { isFinal: true })] }); sr.onend(); }
+    ok(rowsV().length === 25 && sr.live, '一次說 25 筆都收得到 ' + rowsV().length);
+    V('vMic').click(); V('vClear').click();
     starts = 0;
     const begin = id => { V(id).click(); spoken(); say(['不一定']); spoken(); starts--; say(['', false]); };
     begin('vToggle');

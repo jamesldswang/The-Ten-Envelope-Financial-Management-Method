@@ -193,6 +193,13 @@
       const merged = [];
       for (const p of chunk.split(/[，,、；;]/).map(normalize).filter(Boolean)) {
         const prev = merged.length ? parseItem(merged[merged.length - 1]) : null;
+        // 「豬後腿肉七十」常被聽成「豬後腿肉輕食」：沒有金額、後面又是另一筆，就當成 70（「午餐輕食」不算）
+        const last = merged[merged.length - 1] || '';
+        if (prev && prev.amount === null && /[\u4e00-\u9fff]{2}輕食$/.test(last) && !/(早餐|午餐|晚餐|早午餐|下午茶|宵夜|點心|吃|買|的)輕食$/.test(last) && hasNameText(p) && (parseItem(p) || {}).amount > 0) {
+          merged[merged.length - 1] = last.replace(/輕食$/, '70');
+          merged.push(p);
+          continue;
+        }
         if (payOnly(p) && (!prev || prev.amount !== null || payOnly(merged[merged.length - 1]))) { merged.push(p); continue; }
         if (merged.length && payOnly(merged[merged.length - 1])) { merged.push(p); continue; }
         if (merged.length && (!prev || prev.amount === null || !hasNameText(p))) merged[merged.length - 1] += p;
