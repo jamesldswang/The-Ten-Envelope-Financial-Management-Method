@@ -206,6 +206,52 @@ async function run(w, d) {
     d.getElementById('toastUndo').click();
     ok(bud().tx.length === m1.tx.length, '合併可復原');
 
+    // 用說的記帳：假的語音辨識
+    let sr = null, starts = 0;
+    w.SpeechRecognition = class { constructor() { sr = this; } start() { starts++; this.live = true; if (this.onstart) this.onstart(); } abort() { this.live = false; } };
+    w.webkitSpeechRecognition = w.SpeechRecognition;
+    const say = (...list) => sr.onresult({ results: list.map(([t, fin]) => Object.assign([{ transcript: t }], { isFinal: fin !== false })) });
+    const V = id => d.getElementById(id), rowsV = () => [...d.querySelectorAll('.vrow')].map(r => [...r.querySelectorAll('[data-f]')].map(x => x.value));
+    const setV = (i, f, v) => { const el = d.querySelector(`.vrow[data-i="${i}"] [data-f=${f}]`); el.value = v; el.dispatchEvent(new w.Event('input', { bubbles: true })); };
+    const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+    V('vToggle').click();
+    ok(!V('vBox').hidden && V('oneBox').hidden && starts === 1 && /聆聽中/.test(V('vStatus').textContent) && V('vAdd').disabled, '打開用說的：開始聽');
+    say(['昨天晚餐三', false]);
+    ok(V('vText').value === '' && V('vStatus').textContent === '昨天晚餐三', '辨識途中只顯示、不收');
+    say(['昨天晚餐三百']); say(['昨天晚餐三百'], ['加油一千二生活費五千']);
+    ok(V('vText').value === '昨天晚餐三百，加油一千二生活費五千', '每句只收一次 ' + V('vText').value);
+    ok(JSON.stringify(rowsV()) === JSON.stringify([['晚餐', '300', 'e1', day(-1)], ['加油', '1200', 'e2', day(-1)], ['生活費', '5000', '', day(-1)]]), '拆成三筆、歸信封、帶日期 ' + JSON.stringify(rowsV()));
+    const r1 = sr; sr.onend();
+    ok(starts === 2 && sr === r1, '停頓後自動接著聽');
+    setV(1, 'amount', '1300');
+    say(['薪水三萬完成']);
+    ok(!r1.live && rowsV().length === 4 && rowsV()[1][1] === '1300' && rowsV()[3][2] === 'skip' && /說完了/.test(V('vStatus').textContent), '說「完成」就停；改過的金額還在；收入預設不記 ' + JSON.stringify(rowsV()));
+    const text0 = V('vText').value; r1.onresult({ results: [Object.assign([{ transcript: '晚到的' }], { isFinal: true })] }); r1.onend();
+    ok(V('vText').value === text0 && starts === 2, '停止後晚到的結果不收、不再自動聽');
+    const n0 = bud().tx.length; V('vAdd').click();
+    ok(bud().tx.length === n0 && /第 3 筆還沒有選信封/.test(V('toastMsg').textContent), '沒選信封不記 ' + V('toastMsg').textContent);
+    setV(2, 'env', 'e9');
+    ok(V('vAdd').textContent === '記下 3 筆' && /3 筆，共 \$6,600/.test(V('vSum').textContent), '合計 ' + V('vSum').textContent);
+    V('vAdd').click();
+    const added = bud().tx.slice(n0);
+    ok(added.length === 3 && added[1].amount === 1300 && added[2].env === 'e9' && added.every(t => t.date === day(-1)) && bud().items['生活費'] === 'e9' && !added.some(t => t.note === '薪水') && V('vText').value === '' && !d.querySelector('.vrow'), '一次記下三筆、記住新品項、清空');
+    d.getElementById('toastUndo').click();
+    ok(bud().tx.length === n0 && !('生活費' in bud().items), '一次復原全部');
+    V('vText').value = '便當九百萬\n<b>x</b>五十'; V('vText').dispatchEvent(new w.Event('input'));
+    ok(/記完.*超支/.test(V('vSum').textContent) && !d.querySelector('.vrow b'), '打字也能解析、提示會超支 ' + V('vSum').textContent);
+    V('vClear').click(); V('vMic').click();
+    ok(starts === 3 && V('vMic').classList.contains('on'), '再按麥克風繼續聽');
+    sr.onerror({ error: 'not-allowed' });
+    ok(/沒有麥克風權限/.test(V('vStatus').textContent) && !V('vMic').classList.contains('on'), '沒有權限時說明');
+    V('vMic').click(); d.querySelector('nav button[data-page=pageSet]').click();
+    ok(!sr.live, '離開記帳頁就停止聽');
+    d.querySelector('nav button[data-page=pageBudget]').click();
+    delete w.SpeechRecognition; w.SpeechRecognition = w.webkitSpeechRecognition = undefined; V('vMic').click();
+    ok(/不支援語音辨識/.test(V('vStatus').textContent), '不支援時提示用鍵盤麥克風');
+    V('vToggle').click();
+    ok(V('vBox').hidden && !V('oneBox').hidden, '切回一筆一筆打');
+    set('#bNote', '花椰菜'); ok(env() === 'e1', '菜名也會自動歸類 ' + env()); set('#bNote', '');
+
     // Google 試算表同步：用 apps-script.gs 的資料邏輯當假的伺服器
     const gs = await (await fetch('../apps-script.gs')).text();
     const GS = new Function(gs + '; return { applyOps_ };')();
@@ -300,6 +346,10 @@ async function run(w, d) {
     ok(lastOps.length === 0 && inApp('舊版時記的').by === '爸爸', '舊版試算表程式：不會重複上傳');
     people = true; d.getElementById('syNow').click(); await sleep(1300);
     ok(inStore('舊版時記的').by === '爸爸' && inStore('媽媽記的').by === '媽媽' && !/程式是舊版/.test(syn()), '更新試算表程式後補傳名字');
+    set('#meName', '阿公');
+    ok(!d.getElementById('meSave').disabled && d.getElementById('meSave').textContent === '儲存', '改了名字才能按儲存');
+    d.getElementById('meSave').click();
+    ok(w.localStorage.getItem('envelope-budget-me') === '阿公' && d.getElementById('meSave').textContent === '已儲存' && d.getElementById('meSave').disabled && /已儲存.*阿公/.test(d.getElementById('toastMsg').textContent), '按儲存就存好名字');
     await addBy('沒名字', '');
     ok(!inStore('沒名字').by && /填上名字/.test(d.getElementById('bMe').textContent), '沒填名字也能記');
     d.getElementById('syOff').click();

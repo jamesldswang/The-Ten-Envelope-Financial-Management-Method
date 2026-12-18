@@ -10,6 +10,11 @@
   - 「依建議比例分配」：20／8／7／25／5／5／5／5／5／15%，取整到百元，零頭放進儲蓄
   - 即時顯示已分配、未分配、超出收入
 - **記一筆**：打品項名稱（例如 便當、加油）會自動歸到信封——內建常見品項，記過的品項會記住，歸錯了改一次信封就學起來；再打金額，即時顯示這個信封還剩多少、記完會不會超支；超支提醒「這個月先停手」，可復原
+- **用說的記帳**：按「🎤 用說的」，一次說好幾筆，例如「昨天晚餐三百，加油一千二，停車五十」，自動拆開、歸信封、帶日期；確認後按「記下」才會記，可以一次復原
+  - 分筆：停頓、「下一個」、「然後」都可以；說「完成」停止聆聽
+  - 日期：今天、昨天、前天、大前天、5號、12月5號；講一次，後面的跟著同一天
+  - 薪水、退款等收入會列出來但預設不記（收入在「分配」填）
+  - 麥克風需要網路，用瀏覽器內建的語音辨識（Chrome 用 Google、Edge 用 Microsoft）；不支援時點文字框，用手機鍵盤的麥克風說
 - **信封列表**：進度條＋「本月已過幾 %」刻度；花得比時間快變黃、超支變紅；點信封展開當月明細、可刪除；電腦滑鼠移到信封上會浮出本月每一筆（品項、金額）
 - **儲蓄信封**：記的是「存入」，顯示已存／目標，不算花費
 - **月份**：每月預算在第一次記帳時鎖定，之後改分配只影響當月和以後的月份
@@ -57,7 +62,7 @@ python tools/make_excel.py 資料夾 --years 2027      # 指定年度（預設�
 ## 開發
 
 ```
-cd D:\Personal_Git\envelope-budget
+cd D:\Personal_Git\The-Ten-Envelope-Financial-Management-Method
 python -m http.server 8766
 ```
 
@@ -66,8 +71,14 @@ python -m http.server 8766
 | `index.html` | 畫面與樣式 |
 | `apps-script.gs` | Google 試算表同步：貼到試算表的 Apps Script 部署成網頁應用程式 |
 | `app.js` | 資料（localStorage `envelope-budget`）、記帳、分配、檢討 |
+| `voice.js` | 口語記帳解析（改自 voice-ledger）、補充的品項歸類 |
 | `sw.js` | 離線快取 |
-| `test/smoke.html` | 冒煙測試（以 http 伺服器開啟 `/test/smoke.html`，會清掉這個網址的資料） |
+| `test/voice.test.js` | 口語解析測試 |
+| `test/apps-script.test.js` | `apps-script.gs` 讀寫試算表的測試（用假的試算表） |
+| `test/smoke.html` | 介面冒煙測試（以 http 伺服器開啟 `/test/smoke.html`，會清掉這個網址的資料） |
+| `test/run.mjs` | 一次跑完全部測試：`node test/run.mjs`（需要 Node 22 以上和 Chrome） |
+| `CHANGELOG.md` | 版本紀錄 |
+| `.claude/skills/envelope-budget/SKILL.md` | 給 Claude Code 的維護指南 |
 
 網址：https://jamesldswang.github.io/The-Ten-Envelope-Financial-Management-Method/
 

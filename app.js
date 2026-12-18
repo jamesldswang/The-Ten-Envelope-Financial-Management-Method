@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.8.0';
+  const VERSION = '0.9.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -75,7 +75,7 @@
   }
   const envName = id => (data.envelopes.find(e => e.id === id) || {}).name || id;
 
-  // 品項自動歸類：記過的完全相同 → 內建完全相同 → 名稱包含的關鍵字（記過的、內建的，取最長的）
+  // 品項自動歸類：記過的完全相同 → 內建完全相同 → 名稱包含的關鍵字（記過的、內建的，取最長的）→ voice.js 的補充品項（菜名、水果…）
   const itemKey = s => String(s || '').trim().toLowerCase();
   function guessEnv(item, items) {
     const k = itemKey(item);
@@ -86,7 +86,7 @@
     if (exact) return exact[1];
     let best = null;
     for (const [n, id] of all) if (n && k.includes(n) && (!best || n.length > best[0].length)) best = [n, id];
-    return best && best[1];
+    return best ? best[1] : EnvelopeVoice.extraEnv(k);
   }
 
   // ---------- 記帳人 ----------
@@ -98,13 +98,24 @@
   function renderMe() {
     if (document.activeElement !== $('#meName')) $('#meName').value = me;
     $('#bMe').textContent = me ? `記帳人：${me}` : '填上名字，家人就知道是誰記的';
+    renderMeSave();
   }
-  $('#meName').addEventListener('change', () => {
+  // 和存好的一樣就顯示「已儲存」，改了才能按
+  function renderMeSave() {
+    const same = $('#meName').value.trim() === me;
+    $('#meSave').disabled = same;
+    $('#meSave').textContent = same && me ? '已儲存' : '儲存';
+  }
+  $('#meName').addEventListener('input', renderMeSave);
+  $('#meSave').addEventListener('click', saveMe);
+  $('#meName').addEventListener('change', saveMe); // 忘了按儲存，離開欄位或按 Enter 也會存
+  function saveMe() {
+    if ($('#meName').value.trim() === me) { renderMeSave(); return; }
     me = $('#meName').value = $('#meName').value.trim();
     try { localStorage.setItem(ME_KEY, me); } catch (e) { toast('儲存失敗：' + e.message); return; }
     renderMe(); renderSync();
-    toast(me ? `之後這台記的帳會標「${me}」` : '之後這台記的帳不標名字');
-  });
+    toast(me ? `已儲存，之後這台記的帳會標「${me}」` : '已儲存，之後這台記的帳不標名字');
+  }
   $('#bMe').addEventListener('click', () => { showPage('pageSet'); $('#meName').focus(); });
 
   // ---------- 提示 / 復原 ----------
@@ -140,6 +151,7 @@
     document.querySelectorAll('nav button').forEach(b => {
       if (b.dataset.page === id) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
+    if (id !== 'pageBudget') micStop();
     window.scrollTo(0, 0);
   }
 
@@ -323,6 +335,148 @@
     $('#bAmt').value = ''; $('#bNote').value = ''; $('#bAuto').textContent = ''; envPicked = false;
     renderWarn();
   });
+
+  // ---------- 用說的記帳（解析在 voice.js） ----------
+  // 文字框是來源：麥克風辨識出來的字、手機鍵盤的麥克風、打字都進這裡，拆成幾筆後讓使用者確認再記
+  let vRows = [], vEdits = {}; // vEdits：使用者在清單改過的欄位，記在那一句話上，繼續說也不會被洗掉
+  function vParse() {
+    const seen = {};
+    vRows = EnvelopeVoice.parse($('#vText').value, today()).map(it => {
+      const n = seen[it.raw] = (seen[it.raw] || 0) + 1, key = it.raw + '#' + n;
+      const env = it.income ? 'skip' : guessEnv(it.name) || '';
+      return { key, income: it.income, note: it.name, amount: it.amount, env, date: it.date || $('#bDate').value || today(), ...vEdits[key] };
+    });
+    $('#vRows').innerHTML = vRows.map((r, i) => `<div class="vrow" data-i="${i}">
+      <div class="row"><input data-f="note" class="grow" value="${esc(r.note)}" placeholder="品項" aria-label="第 ${i + 1} 筆品項">
+        <input data-f="amount" type="number" inputmode="numeric" min="0" step="any" value="${r.amount ?? ''}" placeholder="金額" aria-label="第 ${i + 1} 筆金額" style="width:100px"></div>
+      <div class="row"><select data-f="env" class="grow" aria-label="第 ${i + 1} 筆信封"><option value="">請選信封</option>${ENV_IDS.map(id => `<option value="${id}">${esc(envName(id))}</option>`).join('')}<option value="skip">不記這筆</option></select>
+        <input data-f="date" type="date" value="${r.date}" aria-label="第 ${i + 1} 筆日期" style="width:140px"></div>
+      ${r.income ? '<div class="muted">收入不會記進信封，請到「分配」加。真的要記就選一個信封。</div>' : ''}</div>`).join('');
+    $('#vRows').querySelectorAll('[data-f=env]').forEach((s, i) => { s.value = vRows[i].env; });
+    vSummary();
+  }
+  const vPicked = () => vRows.filter(r => r.env !== 'skip');
+  // 這幾筆記下去會超支的信封
+  function vOvers(rows) {
+    const add = {};
+    rows.forEach(r => { if (r.env && r.env !== SAVE_ENV && r.amount > 0) { const k = r.date.slice(0, 7) + r.env; add[k] = (add[k] || 0) + r.amount; } });
+    return Object.entries(add).map(([k, sum]) => {
+      const ym = k.slice(0, 7), id = k.slice(7), { plan, spent } = monthStats(ym);
+      return { id, over: spent[id] + sum - (plan.alloc[id] || 0) };
+    }).filter(x => x.over > 0).map(x => `${envName(x.id)}超支 ${money(x.over)}`);
+  }
+  function vSummary() {
+    const rows = vPicked(), overs = vOvers(rows), box = $('#vSum');
+    $('#vRows').querySelectorAll('.vrow').forEach((el, i) => {
+      const r = vRows[i];
+      el.classList.toggle('skip', r.env === 'skip');
+      el.querySelector('[data-f=amount]').classList.toggle('need', r.env !== 'skip' && !(r.amount > 0));
+      el.querySelector('[data-f=env]').classList.toggle('need', !r.env);
+    });
+    box.className = 'grow ' + (overs.length ? 'warnline' : 'muted');
+    box.textContent = rows.length ? `${rows.length} 筆，共 ${money(rows.reduce((s, r) => s + (r.amount || 0), 0))}` + (overs.length ? `；記完${overs.join('、')}` : '') : '';
+    $('#vAdd').textContent = rows.length ? `記下 ${rows.length} 筆` : '記帳';
+    $('#vAdd').disabled = !rows.length;
+  }
+  $('#vText').addEventListener('input', vParse);
+  $('#vRows').addEventListener('focusin', () => micStop()); // 開始改清單就停止聽，免得改到一半被重畫
+  $('#vRows').addEventListener('input', e => {
+    const f = e.target.dataset.f, el = e.target.closest('.vrow');
+    if (!f || !el) return;
+    const r = vRows[+el.dataset.i];
+    r[f] = f === 'amount' ? parseFloat(e.target.value) || null : f === 'date' ? e.target.value || today() : e.target.value;
+    vEdits[r.key] = { ...vEdits[r.key], [f]: r[f] };
+    vSummary();
+  });
+  $('#vAdd').addEventListener('click', () => {
+    const rows = vPicked();
+    if (!rows.length) return;
+    const bad = vRows.findIndex(r => r.env !== 'skip' && (!(r.amount > 0) || !r.env));
+    if (bad >= 0) {
+      const f = vRows[bad].amount > 0 ? 'env' : 'amount';
+      toast(`第 ${bad + 1} 筆還沒有${f === 'env' ? '選信封' : '金額'}`);
+      $(`#vRows [data-i="${bad}"] [data-f=${f}]`).focus();
+      return;
+    }
+    micStop();
+    const overs = vOvers(rows);
+    withUndo(`記了 ${rows.length} 筆，共 ${money(rows.reduce((s, r) => s + r.amount, 0))}` + (overs.length ? `；${overs.join('、')}，這個月先停手` : ''), () => {
+      rows.forEach(r => {
+        const item = r.note.trim();
+        pinMonth(r.date.slice(0, 7));
+        data.tx.push({ id: uid(), date: r.date, env: r.env, amount: r.amount, note: item, ...(me ? { by: me } : {}) });
+        if (item) data.items[item] = r.env;
+      });
+    });
+    vClear();
+  });
+  function vClear() { $('#vText').value = ''; vEdits = {}; vParse(); }
+  $('#vClear').addEventListener('click', () => { micStop(); vClear(); });
+  function vOpen(on) {
+    $('#vBox').hidden = !on;
+    $('#oneBox').hidden = on;
+    $('#vToggle').textContent = on ? '⌨ 一筆一筆打' : '🎤 用說的';
+  }
+  $('#vToggle').addEventListener('click', () => {
+    const on = $('#vBox').hidden;
+    vOpen(on);
+    if (on) { vParse(); micStart(); } else micStop();
+  });
+
+  // 瀏覽器內建語音辨識（Chrome 用 Google、Edge 用 Microsoft，需要網路）
+  let rec = null; // 正在聽的那一個；停止後它晚到的結果一律不收
+  const MIC_DONE = /(說完了|完成|結束|好了)[。！!，,\s]*$/;
+  function micUi(msg) {
+    $('#vMic').classList.toggle('on', !!rec);
+    $('#vMic').textContent = rec ? '■ 停止' : '🎤 開始說';
+    $('#vStatus').textContent = msg || (rec ? '聆聽中…' : '');
+  }
+  function micStop(msg) {
+    const r = rec;
+    rec = null;
+    if (r) try { r.abort(); } catch {}
+    micUi(msg);
+  }
+  function vAppend(t) {
+    t = t.trim();
+    if (!t) return;
+    const box = $('#vText');
+    box.value += (box.value && !/[，,。\n]\s*$/.test(box.value) ? '，' : '') + t;
+    vParse();
+  }
+  function micStart() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { micUi('這個瀏覽器不支援語音辨識，請點文字框，用鍵盤上的麥克風說'); return; }
+    const r = new SR();
+    let used = 0; // 這一輪已經收進文字框的結果數
+    r.lang = 'zh-TW';
+    r.interimResults = true;
+    r.continuous = !/Android/i.test(navigator.userAgent); // Android 連續模式會把同一句重複送出，改成一句一輪、自動接著聽
+    r.onstart = () => { used = 0; };
+    r.onresult = e => {
+      if (rec !== r) return;
+      let interim = '';
+      for (let i = used; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (!e.results[i].isFinal) { interim += t; continue; }
+        used = i + 1;
+        vAppend(t.replace(MIC_DONE, ''));
+        if (MIC_DONE.test(t)) { micStop('說完了，確認後按「記下」'); return; }
+      }
+      $('#vStatus').textContent = interim || '聆聽中…';
+    };
+    r.onerror = e => {
+      if (rec !== r || e.error === 'no-speech' || e.error === 'aborted') return;
+      micStop({ 'not-allowed': '沒有麥克風權限，請在瀏覽器的網站設定允許麥克風', 'service-not-allowed': '這裡不能用語音辨識，請點文字框，用鍵盤上的麥克風說',
+        'audio-capture': '找不到麥克風', network: '語音辨識需要網路' }[e.error] || '語音辨識錯誤：' + e.error);
+    };
+    r.onend = () => { if (rec === r) try { r.start(); } catch { micStop('已停止，再按一次繼續說'); } }; // 停頓久了會自己結束：接著聽
+    rec = r;
+    try { r.start(); micUi(); } catch (e) { micStop('無法啟動麥克風：' + e.message); }
+  }
+  $('#vMic').addEventListener('click', () => { if (rec) micStop(); else micStart(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) micStop(); }); // 切到別的畫面就不再聽
+
   function deleteTx(id) {
     const t = data.tx.find(x => x.id === id);
     if (t) withUndo(`已刪除 ${t.note ? t.note + ' ' : ''}${money(t.amount)}`, () => { data.tx = data.tx.filter(x => x !== t); data.deleted.push(t.id); });

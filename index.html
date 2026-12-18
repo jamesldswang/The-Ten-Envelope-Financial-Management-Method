@@ -48,11 +48,12 @@ section[hidden] { display: none; }
 .card h2 { font-size: 16px; margin: 0 0 10px; color: var(--accent); }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
-input, select, button { font: inherit; color: inherit; }
-input, select { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; min-width: 0; }
-input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+input, select, textarea, button { font: inherit; color: inherit; }
+input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; min-width: 0; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
 button { cursor: pointer; border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 8px 16px; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; box-shadow: 0 2px 8px rgba(185,88,58,.25); }
+button:disabled { opacity: .5; cursor: default; }
 button.danger { color: var(--danger); }
 .muted { color: var(--muted); font-size: 14px; }
 a { color: var(--accent); font-weight: 600; }
@@ -86,6 +87,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .txs li button { padding: 2px 8px; font-size: 12px; }
 .by { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; white-space: nowrap; max-width: 7em; overflow: hidden; text-overflow: ellipsis; }
 #bMe { border: none; background: none; padding: 4px 0; font-size: 14px; color: var(--muted); text-decoration: underline; }
+#vText { width: 100%; resize: vertical; margin-bottom: 8px; }
+#vMic.on { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
+.vrow { border-top: 1px solid var(--line); padding: 10px 0; display: grid; gap: 8px; }
+.vrow.skip .row:first-child { opacity: .5; }
+.vrow .need { border-color: var(--danger); }
 .txs .chip-env { font-size: 12px; color: var(--muted); background: var(--accent-soft); border-radius: 999px; padding: 0 8px; white-space: nowrap; }
 details.adv > summary { cursor: pointer; font-weight: 700; color: var(--muted); }
 details.adv[open] > summary { margin-bottom: 10px; color: var(--accent); }
@@ -126,7 +132,25 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
       <div id="bSum" class="bsum"></div>
     </div>
     <div class="card">
-      <h2>記一筆</h2>
+      <div class="row" style="margin-bottom:10px">
+        <h2 class="grow" style="margin:0">記一筆</h2>
+        <button id="vToggle">🎤 用說的</button>
+      </div>
+      <div id="vBox" hidden>
+        <textarea id="vText" rows="3" placeholder="例如：昨天晚餐三百，加油一千二，停車五十" aria-label="說的內容"></textarea>
+        <div class="row">
+          <button id="vMic">🎤 開始說</button>
+          <span id="vStatus" class="grow muted" role="status"></span>
+          <button id="vClear">清除</button>
+        </div>
+        <p class="muted" style="margin:8px 0">一次可以說好幾筆，說「完成」就停止。也可以點文字框，用鍵盤的麥克風說或打字。麥克風需要網路，聲音由瀏覽器的語音服務（Google、Microsoft 等）辨識。</p>
+        <div id="vRows"></div>
+        <div class="row" style="margin-top:8px">
+          <span id="vSum" class="grow muted"></span>
+          <button class="primary" id="vAdd">記帳</button>
+        </div>
+      </div>
+      <div id="oneBox">
       <div class="row">
         <input id="bNote" class="grow" list="itemOptions" placeholder="品項（例如 便當、加油）" aria-label="品項" autocomplete="off">
         <input id="bAmt" type="number" inputmode="numeric" min="0" step="any" placeholder="金額" style="width:110px">
@@ -140,6 +164,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
       <div class="row" style="margin-top:8px">
         <span id="bWarn" class="grow muted"></span>
         <button class="primary" id="bAdd">記帳</button>
+      </div>
       </div>
       <button id="bMe"></button>
     </div>
@@ -190,7 +215,8 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
     <div class="card">
       <h2>我的名字</h2>
       <p class="muted" style="margin-top:0">和家人共用時，填上名字就看得出每一筆是誰記的。每台填一次，之後在這台記的帳會自動標上；以前的紀錄不會變。</p>
-      <div class="row"><input id="meName" class="grow" maxlength="12" placeholder="例如 爸爸、媽媽" aria-label="我的名字" autocomplete="off"></div>
+      <div class="row"><input id="meName" class="grow" maxlength="12" placeholder="例如 爸爸、媽媽" aria-label="我的名字" autocomplete="off">
+        <button class="primary" id="meSave">儲存</button></div>
     </div>
     <div class="card">
       <h2>Google 試算表同步</h2>
@@ -236,6 +262,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
 
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><button id="toastUndo" hidden>復原</button></div>
 
+<script src="voice.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

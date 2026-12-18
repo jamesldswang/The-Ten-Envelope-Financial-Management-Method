@@ -1,0 +1,35 @@
+// apps-script.gs 測試：用記憶體裡的假試算表，檢查寫入再讀回、版面位置、手動補記
+// 執行：node test/apps-script.test.js
+const fs=require('fs'),path=require('path'),assert=require('assert');
+const chain=o=>new Proxy(o,{get:(t,k,r)=>k in t?t[k]:(()=>r)});
+class Sheet{constructor(n){this.n=n;this.g={}}getName(){return this.n}clear(){this.g={}}
+ getLastRow(){return Math.max(0,...Object.keys(this.g).filter(k=>this.g[k]!=='').map(k=>+k.split(',')[0]))}
+ getRange(r,c,h=1,w=1){const g=this.g;return chain({getValues:()=>Array.from({length:h},(_,i)=>Array.from({length:w},(_,j)=>g[[r+i,c+j]]??'')),
+  setValues(v){assert(v.length===h&&v.every(x=>x.length===w),`setValues size ${h}x${w}`);v.forEach((x,i)=>x.forEach((y,j)=>g[[r+i,c+j]]=y));return this},setValue(v){g[[r,c]]=v;return this}})}
+}
+const mk=()=>{const s=[];return{s,getSheetByName:n=>s.find(x=>x.n===n)||null,insertSheet(n){const x=new Proxy(new Sheet(n),{get:(t,k)=>k in t?(typeof t[k]==='function'?t[k].bind(t):t[k]):()=>{}});s.push(x);return x},getSheets:()=>s.slice(),getSpreadsheetTimeZone:()=>'Asia/Taipei'}};
+const p2=n=>String(n).padStart(2,'0');
+const Utilities={formatDate:(d,_,f)=>`${d.getFullYear()}-${p2(d.getMonth()+1)}`+(f.endsWith('dd')?'-'+p2(d.getDate()):''),parseDate:s=>{const[y,m,d]=s.split('-');return new Date(y,m-1,d)},getUuid:()=>'abcdef-1234567890'};
+const any=()=>chain({});const SpreadsheetApp={newDataValidation:any,newConditionalFormatRule:any};
+const load=src=>new Function('SpreadsheetApp','Utilities',src+';return{readState_,writeState_,applyOps_}')(SpreadsheetApp,Utilities);
+const N=load(fs.readFileSync(path.join(__dirname,'../apps-script.gs'),'utf8'));
+const st0=()=>({settings:{income:100,incomes:[{name:'薪水',amount:100}],envelopes:Array.from({length:10},(_,i)=>({id:'e'+(i+1),name:'信封'+(i+1),amount:10})),setupAt:5},months:{},items:{},tx:[]});
+const ym=Utilities.formatDate(new Date(),'','yyyy-MM'),Y=ym.slice(0,4);
+const tx=(id,by)=>({op:'put',tx:{id,date:ym+'-03',note:id,env:'e1',amount:7,by}});
+// v0.7 的舊版面沒有記帳人（F 欄空白）
+const ss=mk(),a=st0();N.applyOps_(a,[tx('old')]);N.writeState_(ss,a);delete ss.getSheetByName(Y).g['3,6'];
+let r=N.readState_(ss);assert.equal(r.tx.length,1);assert.equal(r.tx[0].by,'');
+N.applyOps_(r,[tx('new','爸爸')]);N.writeState_(ss,r);r=N.readState_(ss);
+assert.deepEqual(r.tx.map(t=>[t.id,t.by,t.amount,t.env]),[['old','',7,'e1'],['new','爸爸',7,'e1']]);
+const g=ss.getSheetByName(Y).g;assert.equal(g['3,6'],'記帳人');assert.equal(g['3,7'],undefined);assert.equal(g['3,8'],'收入');assert.equal(g['3,21'],'全年');
+// 每月總表：標籤在 H 欄，1~12 月在 I~T；本月花費公式指到同一欄的標籤和 D 欄金額
+const mc=8+ +ym.slice(5),L=String.fromCharCode(64+mc),labels=Object.keys(g).filter(k=>k.endsWith(',8')&&g[k]==='信封1').map(k=>+k.split(',')[0]).sort((x,y)=>x-y);
+assert.equal(labels.length,3); // 預算、花費、剩餘
+assert.equal(g[[labels[0],mc]],10);
+assert(g[[labels[1],mc]].startsWith('=SUMIFS($D$4:$D,$C$4:$C,$H'+labels[1]+','));
+assert.equal(g[[labels[2],mc]],`=${L}${labels[0]}-${L}${labels[1]}`);
+assert.equal(g[[labels[0],21]],`=SUM(I${labels[0]}:T${labels[0]})`);
+// 在試算表手動補記的一列
+Object.assign(g,{'6,1':new Date(+Y,0,9),'6,2':'手動','6,3':'信封2','6,4':50,'6,5':'','6,6':'媽媽'});
+r=N.readState_(ss);const m=r.tx.find(t=>t.note==='手動');assert(m.by==='媽媽'&&m.env==='e2'&&m.id&&r.dirty);
+console.log('GS OK');

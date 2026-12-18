@@ -1,6 +1,6 @@
 // 離線快取
-const CACHE = 'envelope-budget-v0.8.0';
-const FILES = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'envelope-budget-v0.9.0';
+const FILES = ['./', 'index.html', 'app.js', 'voice.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
