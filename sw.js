@@ -1,5 +1,5 @@
 // 離線快取
-const CACHE = 'envelope-budget-v0.9.1';
+const CACHE = 'envelope-budget-v0.10.0';
 const FILES = ['./', 'index.html', 'app.js', 'voice.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

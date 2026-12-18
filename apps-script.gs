@@ -22,6 +22,8 @@ const APP_SHEET = "_app";
 const SET_SHEET = "設定";
 const DEFAULT_ENVS = ["食物", "交通", "水電帳單", "居住", "娛樂社交", "治裝日用", "教育進修", "醫療保險", "雜支稅金", "儲蓄"];
 const SAVE_ENV = "e10";
+const isSave_ = function (e) { return e.id === SAVE_ENV || e.type === "save"; };      // 存錢型：不算花費
+const isCustom_ = function (e) { return !/^e([1-9]|10)$/.test(e.id); };                 // 在 App 自己新增的信封
 const FIRST_ROW = 4;  // 明細從第 4 列開始（第 3 列是表頭）
 const COLORS = { head: "#b9583a", headInk: "#ffffff", sub: "#fbe3d6", red: "#fbe0dc", redInk: "#b3362a", note: "#85705f", text: "#4a3b30", line: "#eedfcf" };
 const MONEY = '#,##0;[Red]-#,##0;"-"';
@@ -45,10 +47,12 @@ function handle_(p) {
     try {
       const ss = SpreadsheetApp.getActiveSpreadsheet();
       const st = readState_(ss);
+      // v0.9.x 以前的 App 只認得 10 個信封，會把新信封的帳改歸到別處：先擋下來，它的變更會留著，更新後自動補傳
+      if (!p.envs && envNames_(st).some(isCustom_)) throw new Error("家裡新增了信封，這台的 App 是舊版，請關掉再開一次更新到 v0.10.0；這台記的帳會留著，更新後自動補傳");
       const changed = applyOps_(st, p.ops || []) || st.dirty;
       delete st.dirty;
       if (changed) writeState_(ss, st);
-      return out_({ ok: true, people: true, state: st }); // people：支援記帳人
+      return out_({ ok: true, people: true, envs: true, state: st }); // people：支援記帳人；envs：支援自己新增的信封
     } finally {
       lock.releaseLock();
     }
@@ -81,7 +85,8 @@ function nameOfEnv_(st, id) {
 }
 function envOfName_(st, name) {
   const n = String(name || "").trim();
-  const e = envNames_(st).find(function (x) { return x.name === n; });
+  const same = envNames_(st).filter(function (x) { return x.name === n; });
+  const e = same.find(function (x) { return !x.hidden; }) || same[0];
   return e ? e.id : "";
 }
 
@@ -102,7 +107,13 @@ function applyOps_(st, ops) {
       if (st.tx.length !== n) changed = true;
     } else if (op.op === "settings" && op.settings) {
       // 分配設定：用比較新儲存的那一邊
-      if (!st.settings || (+op.settings.setupAt || 0) >= (+st.settings.setupAt || 0)) { st.settings = op.settings; changed = true; }
+      if (!st.settings || (+op.settings.setupAt || 0) >= (+st.settings.setupAt || 0)) {
+        // 別台新增、這台還沒收到的信封要留著
+        const own = st.settings ? (st.settings.envelopes || []).filter(function (e) { return isCustom_(e) && !(op.settings.envelopes || []).some(function (x) { return x.id === e.id; }); }) : [];
+        st.settings = op.settings;
+        if (own.length) st.settings = Object.assign({}, op.settings, { envelopes: (op.settings.envelopes || []).concat(own) });
+        changed = true;
+      }
     } else if (op.op === "months" && op.months) {
       Object.keys(op.months).forEach(function (k) { st.months[k] = op.months[k]; });
       changed = true;
@@ -192,7 +203,7 @@ function writeSettingsSheet_(ss, st) {
   if (!sh) { sh = ss.insertSheet(SET_SHEET, 0); }
   sh.clear();
   sh.getRange(1, 1).setValue("信封理財：設定（只供查看，請在 App 裡改）").setFontSize(14).setFontWeight("bold").setFontColor(COLORS.head);
-  const envs = envNames_(st);
+  const envs = envNames_(st).filter(function (e) { return !e.hidden; });
   const s = st.settings || {};
   const rows = [["信封", "每月分配"]].concat(envs.map(function (e) {
     const full = (s.envelopes || []).find(function (x) { return x.id === e.id; }) || {};
@@ -221,8 +232,15 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
   if (!sh) sh = ss.insertSheet(y);
   sh.clear();
   sh.setConditionalFormatRules([]);
-  const envs = envNames_(st);
   const ymOf = function (m) { return y + "-" + ("0" + m).slice(-2); };
+  const plans = [];
+  for (let m = 1; m <= 12; m++) plans.push(monthPlan_(st, ymOf(m), thisYm));
+  // 花費的排前面、存錢的排後面；隱藏的信封只有這一年用過才列
+  const used = envNames_(st).filter(function (e) {
+    return !e.hidden || list.some(function (t) { return t.env === e.id; }) || plans.some(function (p) { return p && +p.alloc[e.id]; });
+  });
+  const saves = used.filter(isSave_), envs = used.filter(function (e) { return !isSave_(e); }).concat(saves);
+  const spendN = envs.length - saves.length;
 
   sh.getRange(1, 1).setValue(y + " 年 信封理財").setFontSize(14).setFontWeight("bold").setFontColor(COLORS.head);
   sh.getRange(1, 3).setValue("由 App 同步。可以在左邊明細往下補記或修改（日期、品項、信封、金額、記帳人），App 下次同步會讀進來；E 欄編號不要改。").setFontColor(COLORS.note);
@@ -241,13 +259,11 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
     sh.getRange(FIRST_ROW, 4, rows.length, 1).setNumberFormat(MONEY);
   }
   // 信封欄下拉選單（補記時用）
-  const rule = SpreadsheetApp.newDataValidation().requireValueInList(envs.map(function (e) { return e.name; }), true).setAllowInvalid(true).build();
+  const rule = SpreadsheetApp.newDataValidation().requireValueInList(envs.filter(function (e) { return !e.hidden; }).map(function (e) { return e.name; }), true).setAllowInvalid(true).build();
   sh.getRange(FIRST_ROW, 3, Math.max(list.length, 1) + 200, 1).setDataValidation(rule);
 
   // 右邊：月份總表（H 欄標題，I~T 是 1~12 月，U 全年）
   const L = 8, M0 = 9, T = 21;
-  const plans = [];
-  for (let m = 1; m <= 12; m++) plans.push(monthPlan_(st, ymOf(m), thisYm));
   const grid = [];   // [列, 標題, 12 個值或公式, 全年, 樣式]
   let r = 3;
   const header = function (title) { grid.push([r++, title, null, null, "head"]); };
@@ -275,21 +291,21 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
   header("預算");
   const budFirst = r;
   envs.forEach(function (e) { line(e.name, function (i) { return plans[i] ? (+plans[i].alloc[e.id] || 0) : ""; }); });
-  const budSpend = line("可花預算（不含儲蓄）", function (i) { return plans[i] ? "=SUM(" + col(i) + budFirst + ":" + col(i) + (budFirst + envs.length - 2) + ")" : ""; }, "sub");
+  const budSpend = line("可花預算（不含儲蓄）", function (i) { return plans[i] ? "=SUM(" + col(i) + budFirst + ":" + col(i) + (budFirst + spendN - 1) + ")" : ""; }, "sub");
   r++;
-  header("花費（儲蓄＝已存）");
+  header(saves.length > 1 ? "花費（存錢的信封＝已存）" : "花費（儲蓄＝已存）");
   const spFirst = r;
   envs.forEach(function (e, k) {
     line(e.name, function (i) {
       return plans[i] ? '=SUMIFS($D$4:$D,$C$4:$C,$H' + (spFirst + k) + ',$A$4:$A,">="&DATE(' + y + "," + (i + 1) + ',1),$A$4:$A,"<"&DATE(' + y + "," + (i + 2) + ",1))" : "";
     });
   });
-  const spSpend = line("花費合計（不含儲蓄）", function (i) { return plans[i] ? "=SUM(" + col(i) + spFirst + ":" + col(i) + (spFirst + envs.length - 2) + ")" : ""; }, "sub");
+  const spSpend = line("花費合計（不含儲蓄）", function (i) { return plans[i] ? "=SUM(" + col(i) + spFirst + ":" + col(i) + (spFirst + spendN - 1) + ")" : ""; }, "sub");
   r++;
   header("剩餘（紅色＝超支）");
   const remFirst = r;
   envs.forEach(function (e, k) {
-    line(e.id === SAVE_ENV ? e.name + "（還差）" : e.name, function (i) { return plans[i] ? "=" + col(i) + (budFirst + k) + "-" + col(i) + (spFirst + k) : ""; });
+    line(isSave_(e) ? e.name + "（還差）" : e.name, function (i) { return plans[i] ? "=" + col(i) + (budFirst + k) + "-" + col(i) + (spFirst + k) : ""; });
   });
   const leftRow = line("本月還能花", function (i) { return plans[i] ? "=" + col(i) + budSpend + "-" + col(i) + spSpend : ""; }, "sub");
 
@@ -301,7 +317,7 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
   });
   if (people.length) {
     const inMonth = function (i) {
-      return '$C$4:$C,"<>"&$H$' + (spFirst + envs.length - 1) + ',$A$4:$A,">="&DATE(' + y + "," + (i + 1) + ',1),$A$4:$A,"<"&DATE(' + y + "," + (i + 2) + ",1)";
+      return saves.map(function (_, k) { return '$C$4:$C,"<>"&$H$' + (spFirst + spendN + k); }).join(",") + ',$A$4:$A,">="&DATE(' + y + "," + (i + 1) + ',1),$A$4:$A,"<"&DATE(' + y + "," + (i + 2) + ",1)";
     };
     r++;
     header("每人花費（不含儲蓄）");
@@ -309,7 +325,7 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
     people.forEach(function (n, k) {
       line(n, function (i) { return plans[i] ? "=SUMIFS($D$4:$D,$F$4:$F,$H" + (pFirst + k) + "," + inMonth(i) + ")" : ""; });
     });
-    if (list.some(function (t) { return !t.by && t.env !== SAVE_ENV; })) {
+    if (list.some(function (t) { return !t.by && !saves.some(function (e) { return e.id === t.env; }); })) {
       line("（沒填名字）", function (i) { return plans[i] ? "=SUMIFS($D$4:$D," + inMonth(i) + ")-SUM(" + col(i) + pFirst + ":" + col(i) + (pFirst + people.length - 1) + ")" : ""; });
     }
   }
@@ -333,11 +349,11 @@ function writeYear_(ss, st, y, list, tz, thisYm) {
     if (kinds[row] === "head") head_(rg);
     else if (kinds[row] === "sub") rg.setBackground(COLORS.sub).setFontWeight("bold");
   });
-  sh.getRange(lastRow, L).setValue("儲蓄那一列：預算是目標，花費是已存，剩餘是還差多少（0 或負數＝達標）。").setFontColor(COLORS.note);
+  sh.getRange(lastRow, L).setValue((saves.length > 1 ? "存錢的信封（" + saves.map(function (e) { return e.name; }).join("、") + "）" : "儲蓄那一列") + "：預算是目標，花費是已存，剩餘是還差多少（0 或負數＝達標）。").setFontColor(COLORS.note);
 
   // 超支標紅
   const red = SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(0).setBackground(COLORS.red).setFontColor(COLORS.redInk)
-    .setRanges([sh.getRange(remFirst, M0, envs.length - 1, 13), sh.getRange(leftRow, M0, 1, 13)]).build();
+    .setRanges([sh.getRange(remFirst, M0, spendN, 13), sh.getRange(leftRow, M0, 1, 13)]).build();
   sh.setConditionalFormatRules([red]);
 
   sh.setFrozenRows(3);

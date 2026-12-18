@@ -46,6 +46,7 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
 section[hidden] { display: none; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 18px; box-shadow: var(--shadow); margin-bottom: 16px; }
 .card h2 { font-size: 16px; margin: 0 0 10px; color: var(--accent); }
+#bSetupTable button { padding: 2px 8px; font-size: 12px; margin-left: 6px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
 input, select, textarea, button { font: inherit; color: inherit; }
@@ -182,7 +183,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
     </div>
     <div class="card">
       <h2 id="setupTitle">收入與信封分配</h2>
-      <p class="muted" style="margin-top:0">發薪日先把收入分進 10 個信封，每個信封專款專用、花完就停。名稱和金額都能改，改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
+      <p class="muted" style="margin-top:0">發薪日先把收入分進信封，每個信封專款專用、花完就停。內建 10 個，不夠可以自己新增。名稱和金額都能改，改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
       <div class="row" style="margin-bottom:6px">
         <b class="grow">每月可用收入</b>
         <span>合計 <b id="bIncomeTotal">$0</b></span>
@@ -193,6 +194,13 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
         <span class="muted grow">薪水、獎金、兼職等，自動加總</span>
       </div>
       <table id="bSetupTable"></table>
+      <div class="row" style="margin-top:10px">
+        <input id="envNew" class="grow" style="flex-basis:100%" maxlength="12" placeholder="新信封名稱（例如 投資、旅遊）" aria-label="新信封名稱" autocomplete="off">
+        <select id="envType" aria-label="新信封的類型"><option value="spend">花費</option><option value="save">存錢</option></select>
+        <button id="envAdd">＋ 新增信封</button>
+      </div>
+      <p class="muted" style="margin:6px 0">「花費」會算進花費、提醒超支；「存錢」算已存，不算花費（例如投資、旅遊基金）。</p>
+      <p id="envHidden" class="muted" style="margin:6px 0"></p>
       <p id="bAllocMsg" class="muted"></p>
       <div class="row">
         <button id="bSuggest">依建議比例分配</button>

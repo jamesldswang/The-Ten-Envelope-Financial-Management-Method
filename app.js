@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.9.1';
+  const VERSION = '0.10.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -24,6 +24,18 @@
   ];
   const ENV_IDS = ENVS.map((_, i) => 'e' + (i + 1));
   const SAVE_ENV = 'e10';
+  // 自己新增的信封：id 是 x 開頭，{ id, name, amount, type: 'save'（存錢型才有）, hidden: true（隱藏才有）}
+  // 只會隱藏、不會真的刪掉：舊帳還要找得到信封，別台同步時也才知道是隱藏了，不是還沒收到
+  const isCustom = e => /^x[a-z0-9]+$/i.test(e.id);
+  const normEnvs = list => {
+    const old = (Array.isArray(list) ? list : []).filter(e => e && typeof e === 'object'), seen = new Set();
+    const ten = ENV_IDS.map((id, i) => { const o = old.find(e => e.id === id) || {}; return { id, name: String(o.name || ENVS[i][0]), amount: +o.amount || 0 }; });
+    const own = old.filter(e => isCustom(e) && !seen.has(e.id) && seen.add(e.id)).map(e => ({ id: e.id, name: String(e.name || '信封'), amount: e.hidden ? 0 : +e.amount || 0, ...(e.type === 'save' ? { type: 'save' } : {}), ...(e.hidden ? { hidden: true } : {}) }));
+    // 順序：花費的（內建、自己新增）→ 儲蓄 → 自己新增的存錢型
+    return [...ten.slice(0, 9), ...own.filter(e => e.type !== 'save'), ten[9], ...own.filter(e => e.type === 'save')];
+  };
+  // list 少了 other 裡自己新增的信封就補上（兩台各自新增時，不會因為用了其中一邊的分配就不見）
+  const keepEnvs = (list, other) => normEnvs([...list, ...(other || []).filter(e => isCustom(e) && !list.some(x => x.id === e.id))]);
 
   // 內建常見品項 → 信封；品項名稱包含這些字就自動歸類（使用者記過的優先）
   const DEFAULT_ITEMS = {
@@ -41,7 +53,7 @@
   const BUILTIN_ITEMS = Object.entries(DEFAULT_ITEMS).flatMap(([id, s]) => s.split('、').map(k => [k, id]));
 
   // ---------- 資料 ----------
-  // { income, incomes: [{ name, amount }], envelopes: [{ id, name, amount }], months: { 'YYYY-MM': { income, incomes, alloc: { e1: 金額 } } },
+  // { income, incomes: [{ name, amount }], envelopes: [{ id, name, amount, type, hidden }], months: { 'YYYY-MM': { income, incomes, alloc: { e1: 金額 } } },
   //   tx: [{ id, date, env, amount, note, by }]（note 就是品項名稱，by 是記帳人，可能沒有）, items: { 品項: 信封 id }（記過的品項自動歸類） }
   // income 是 incomes 的加總；舊資料只有 income 時當成一筆「收入」
   function normIncomes(list, income) {
@@ -51,17 +63,17 @@
   const sumIncomes = list => list.reduce((s, x) => s + x.amount, 0);
   function normBudget(b) {
     b = b && typeof b === 'object' ? b : {};
-    const old = Array.isArray(b.envelopes) ? b.envelopes : [];
+    const envelopes = normEnvs(b.envelopes), ids = envelopes.map(e => e.id);
     const incomes = normIncomes(b.incomes, b.income);
     const months = b.months && typeof b.months === 'object' ? b.months : {};
     Object.values(months).forEach(m => { if (m && typeof m === 'object') { m.incomes = normIncomes(m.incomes, m.income); m.income = sumIncomes(m.incomes); } });
     return {
       income: sumIncomes(incomes),
       incomes,
-      envelopes: ENV_IDS.map((id, i) => { const o = old.find(e => e.id === id) || {}; return { id, name: o.name || ENVS[i][0], amount: +o.amount || 0 }; }),
+      envelopes,
       months,
       tx: Array.isArray(b.tx) ? b.tx : [],
-      items: b.items && typeof b.items === 'object' ? Object.fromEntries(Object.entries(b.items).filter(([, id]) => ENV_IDS.includes(id))) : {},
+      items: b.items && typeof b.items === 'object' ? Object.fromEntries(Object.entries(b.items).filter(([, id]) => ids.includes(id))) : {},
       deleted: Array.isArray(b.deleted) ? b.deleted.filter(x => typeof x === 'string') : [], // 刪掉的紀錄 id（合併匯入時不會從另一台又冒出來）
       setupAt: +b.setupAt || 0, // 最後一次儲存分配的時間（合併匯入時用比較新的設定）
     };
@@ -74,14 +86,18 @@
     scheduleSync();
   }
   const envName = id => (data.envelopes.find(e => e.id === id) || {}).name || id;
+  const isSave = id => id === SAVE_ENV || data.envelopes.some(e => e.id === id && e.type === 'save'); // 存錢型：記的是存入，不算花費
+  const shownEnvs = () => data.envelopes.filter(e => !e.hidden);
+  const envOptions = () => shownEnvs().map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('');
 
-  // 品項自動歸類：記過的完全相同 → 內建完全相同 → 名稱包含的關鍵字（記過的、內建的，取最長的）→ voice.js 的補充品項（菜名、水果…）
+  // 品項自動歸類：記過的完全相同 → 自己新增的信封名稱 → 內建完全相同 → 名稱包含的關鍵字（記過的、內建的，取最長的）→ voice.js 的補充品項（菜名、水果…）
   const itemKey = s => String(s || '').trim().toLowerCase();
-  function guessEnv(item, items) {
+  function guessEnv(item, items, envs) {
     const k = itemKey(item);
     if (!k) return null;
-    const learned = Object.entries(items || data.items).map(([n, id]) => [itemKey(n), id]);
-    const all = [...learned, ...BUILTIN_ITEMS.map(([n, id]) => [itemKey(n), id])];
+    const shown = (envs || data.envelopes).filter(e => !e.hidden);
+    const learned = Object.entries(items || data.items).filter(([, id]) => shown.some(e => e.id === id)).map(([n, id]) => [itemKey(n), id]);
+    const all = [...learned, ...shown.filter(isCustom).map(e => [itemKey(e.name), e.id]), ...BUILTIN_ITEMS.map(([n, id]) => [itemKey(n), id])];
     const exact = all.find(([n]) => n === k);
     if (exact) return exact[1];
     let best = null;
@@ -134,8 +150,10 @@
     fn();
     save();
     toast(msg, () => {
-      const at = data.setupAt;
+      const at = data.setupAt, own = data.envelopes.filter(isCustom);
       data = JSON.parse(before);
+      // 復原新增的信封：試算表可能已經有了，改成隱藏，不然同步又會帶回來
+      if (syncCfg) data.envelopes = keepEnvs(data.envelopes, own.map(e => ({ ...e, hidden: true })));
       // 復原分配設定也算一次新的變更，不然試算表會認為它比較舊而不收
       if (syncCfg && data.setupAt < at) data.setupAt = Date.now();
       setupDirty = false;
@@ -167,7 +185,7 @@
   function pinMonth(ym) { if (!data.months[ym]) data.months[ym] = JSON.parse(JSON.stringify(monthPlan(ym))); }
   function monthStats(ym) {
     const plan = monthPlan(ym), tx = data.tx.filter(t => t.date.slice(0, 7) === ym);
-    const spent = Object.fromEntries(ENV_IDS.map(id => [id, 0]));
+    const spent = Object.fromEntries(data.envelopes.map(e => [e.id, 0]));
     tx.forEach(t => { if (t.env in spent) spent[t.env] += t.amount; });
     return { plan, tx, spent };
   }
@@ -179,57 +197,60 @@
     return new Date().getDate() / +lastDay(ym).slice(8);
   }
   function envState(id, budget, spent, elapsed) {
-    if (id === SAVE_ENV) return 'save';
+    if (isSave(id)) return 'save';
     if (spent > budget) return 'over';
     if (budget > 0 && (spent >= budget * 0.9 || (elapsed < 1 && spent / budget > elapsed + 0.15))) return 'warn';
     return '';
   }
-  const spendIds = ENV_IDS.filter(id => id !== SAVE_ENV);
+  const spendIds = () => data.envelopes.filter(e => !isSave(e.id)).map(e => e.id);
+  // 某個月要列出來的信封：隱藏的只有那個月有預算或有記帳才列
+  const monthEnvs = (plan, spent) => data.envelopes.filter(e => !e.hidden || plan.alloc[e.id] || spent[e.id]);
 
   // ---------- 畫面 ----------
   function renderHead() {
     const { plan, spent } = monthStats(thisYm());
-    const bud = spendIds.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = spendIds.reduce((s, id) => s + spent[id], 0);
-    const overs = spendIds.filter(id => spent[id] > (plan.alloc[id] || 0)).length;
+    const ids = spendIds(), bud = ids.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = ids.reduce((s, id) => s + spent[id], 0);
+    const overs = ids.filter(id => spent[id] > (plan.alloc[id] || 0)).length;
     $('#headSum').innerHTML = (bud ? `本月還能花 <b class="${used > bud ? 'over' : ''}">${money(bud - used)}</b>` + (overs ? `<br><b class="over">${overs} 個信封超支</b>` : '') : '') +
       (syncCfg && syncState.ok === false ? `<br><button class="linkish" id="syWarn">⚠ 未同步（點我重試）</button>` : '');
   }
 
+  const envHint = e => (isCustom(e) ? (e.type === 'save' ? '存錢，不算花費' : '') : ENVS[ENV_IDS.indexOf(e.id)][2]) + (e.hidden ? '（已隱藏）' : '');
   function renderBudget() {
     const ym = viewYm, { plan, spent } = monthStats(ym), el = monthElapsed(ym);
     $('#bMonth').textContent = ymLabel(ym) + (ym === thisYm() ? '' : ym < thisYm() ? '（已過）' : '（未來）');
-    const alloc = ENV_IDS.reduce((s, id) => s + (plan.alloc[id] || 0), 0);
-    const used = spendIds.reduce((s, id) => s + spent[id], 0);
-    const budgetSpend = spendIds.reduce((s, id) => s + (plan.alloc[id] || 0), 0);
+    const alloc = data.envelopes.reduce((s, e) => s + (plan.alloc[e.id] || 0), 0);
+    const ids = spendIds(), used = ids.reduce((s, id) => s + spent[id], 0);
+    const budgetSpend = ids.reduce((s, id) => s + (plan.alloc[id] || 0), 0);
     $('#bSum').innerHTML = plan.income || alloc
-      ? `<span>收入 <b>${money(plan.income)}</b></span><span>花費 <b>${money(used)}</b> / ${money(budgetSpend)}</span><span>已存 <b>${money(spent[SAVE_ENV])}</b></span>` +
+      ? `<span>收入 <b>${money(plan.income)}</b></span><span>花費 <b>${money(used)}</b> / ${money(budgetSpend)}</span><span>已存 <b>${money(data.envelopes.reduce((s, e) => s + (isSave(e.id) ? spent[e.id] : 0), 0))}</b></span>` +
         (plan.income > alloc ? `<span>未分配 <b>${money(plan.income - alloc)}</b></span>` : '')
-      : '<span>還沒設定收入，先到「分配」把收入分進 10 個信封</span>';
+      : '<span>還沒設定收入，先到「分配」把收入分進信封</span>';
 
-    $('#bEnvs').innerHTML = '<h2>信封</h2>' + data.envelopes.map((e, i) => {
+    $('#bEnvs').innerHTML = '<h2>信封</h2>' + monthEnvs(plan, spent).map(e => {
       const bud = plan.alloc[e.id] || 0, sp = spent[e.id], st = envState(e.id, bud, sp, el);
       const pct = bud > 0 ? Math.min(100, sp / bud * 100) : (sp > 0 ? 100 : 0);
       let right;
-      if (e.id === SAVE_ENV) right = `已存 ${money(sp)} / ${money(bud)}`;
+      if (isSave(e.id)) right = `已存 ${money(sp)} / ${money(bud)}`;
       else if (sp > bud) right = `超支 ${money(sp - bud)}`;
       else right = `剩 ${money(bud - sp)} / ${money(bud)}`;
       const mine = monthStats(ym).tx.filter(t => t.env === e.id).sort((a, b) => b.date.localeCompare(a.date));
       const txs = openEnv === e.id ? mine : null;
       // 電腦滑鼠移過去：浮出這個信封本月的每一筆（展開明細時就不用）
-      const tip = !txs && mine.length ? `<div class="tip" role="tooltip"><div class="tip-h">${esc(e.name)}：${mine.length} 筆，${e.id === SAVE_ENV ? '已存' : '花了'} ${money(sp)}</div>` +
+      const tip = !txs && mine.length ? `<div class="tip" role="tooltip"><div class="tip-h">${esc(e.name)}：${mine.length} 筆，${isSave(e.id) ? '已存' : '花了'} ${money(sp)}</div>` +
         mine.slice(0, 12).map(t => `<div class="tip-r"><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '（沒填品項）')}</span>${byTag(t)}<span>${money(t.amount)}</span></div>`).join('') +
         (mine.length > 12 ? `<div class="muted">還有 ${mine.length - 12} 筆，點一下展開全部</div>` : '') + '</div>' : '';
       return `<div class="env" data-env="${e.id}">${tip}
-        <div class="top"><span class="grow"><b>${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(ENVS[i][2])}</span></span>
+        <div class="top"><span class="grow"><b>${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(envHint(e))}</span></span>
           <span class="money ${st}">${right}</span></div>
-        <div class="bar ${st}"><i style="width:${pct}%"></i>${el > 0 && el < 1 && e.id !== SAVE_ENV && bud > 0 ? `<b style="left:${el * 100}%" title="本月已過 ${Math.round(el * 100)}%"></b>` : ''}</div>
+        <div class="bar ${st}"><i style="width:${pct}%"></i>${el > 0 && el < 1 && !isSave(e.id) && bud > 0 ? `<b style="left:${el * 100}%" title="本月已過 ${Math.round(el * 100)}%"></b>` : ''}</div>
         ${txs ? `<ul class="txs">${txs.length ? txs.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '')}</span>${byTag(t)}<span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('') : '<li class="muted">這個月還沒有紀錄</li>'}</ul>` : ''}
       </div>`;
     }).join('');
 
     // 本月明細：這個月的每一筆（新的在上面）
     const all = monthStats(ym).tx.slice().sort((a, b) => b.date.localeCompare(a.date) || 0);
-    const total = all.filter(t => t.env !== SAVE_ENV).reduce((s, t) => s + t.amount, 0);
+    const total = all.filter(t => !isSave(t.env)).reduce((s, t) => s + t.amount, 0);
     $('#bTxs').innerHTML = `<h2>本月明細 <span class="muted" style="font-weight:normal">${all.length} 筆，花費 ${money(total)}</span></h2>` +
       (all.length ? `<ul class="txs">${all.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '（沒填品項）')}</span>${byTag(t)}<span class="chip-env">${esc(envName(t.env))}</span><span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('')}</ul>`
         : '<p class="muted" style="margin:0">這個月還沒有紀錄。</p>');
@@ -246,9 +267,9 @@
     if (!tx.length) { box.hidden = true; return; }
     const lines = [], idle = [];
     let over = 0;
-    for (const e of data.envelopes) {
+    for (const e of monthEnvs(plan, spent)) {
       const bud = plan.alloc[e.id] || 0, sp = spent[e.id];
-      if (e.id === SAVE_ENV) {
+      if (isSave(e.id)) {
         if (bud > 0) lines.push(sp >= bud ? `✅ <b>${esc(e.name)}</b> 達標，存了 ${money(sp)}` : `⚠️ <b>${esc(e.name)}</b> 存了 ${money(sp)}，差 ${money(bud - sp)} 達標`);
         continue;
       }
@@ -270,13 +291,21 @@
     const { plan, spent } = monthStats(ym), bud = plan.alloc[id] || 0, sp = spent[id];
     const amt = parseFloat($('#bAmt').value) || 0, name = envName(id), w = $('#bWarn');
     w.className = 'grow muted';
-    if (id === SAVE_ENV) { w.textContent = `${name}已存 ${money(sp)} / 目標 ${money(bud)}`; return; }
+    if (isSave(id)) { w.textContent = `${name}已存 ${money(sp)} / 目標 ${money(bud)}`; return; }
     if (sp + amt > bud) { w.className = 'grow warnline'; w.textContent = sp > bud ? `${name}已經超支 ${money(sp - bud)}，這個月先停手` : `記完會超支 ${money(sp + amt - bud)}，信封空了就先停`; }
     else w.textContent = `${name}這個月還剩 ${money(bud - sp)}` + (amt ? `，記完剩 ${money(bud - sp - amt)}` : '');
   }
 
+  let envOpts = '';
   function renderAll() {
-    [...$('#bEnv').options].forEach(o => { o.textContent = envName(o.value); });
+    const opts = envOptions();
+    if (opts !== envOpts) {
+      envOpts = opts;
+      const was = $('#bEnv').value;
+      $('#bEnv').innerHTML = opts;
+      $('#bEnv').value = shownEnvs().some(e => e.id === was) ? was : 'e1';
+      if (vRows.length) vParse(); // 清單裡的信封選單也要換
+    }
     renderHead();
     renderBudget();
     renderItems();
@@ -286,7 +315,6 @@
   }
 
   // ---------- 記帳 ----------
-  $('#bEnv').innerHTML = ENV_IDS.map(id => `<option value="${id}"></option>`).join('');
   // autoDate：自動填的日期（使用者沒改過就跟著換日更新）；shownYm：上次看到的「本月」
   let autoDate = '', shownYm = thisYm();
   function resetDate() { $('#bDate').value = autoDate = viewYm === thisYm() ? today() : viewYm < thisYm() ? lastDay(viewYm) : viewYm + '-01'; }
@@ -325,7 +353,7 @@
     if (!(amt > 0)) { toast('請輸入金額'); $('#bAmt').focus(); return; }
     const ym = date.slice(0, 7), name = envName(id);
     const { plan, spent } = monthStats(ym), after = spent[id] + amt, bud = plan.alloc[id] || 0;
-    const msg = `${name} 記了 ${money(amt)}` + (id !== SAVE_ENV && after > bud ? `，超支 ${money(after - bud)}，這個月先停手` : '');
+    const msg = `${name} 記了 ${money(amt)}` + (!isSave(id) && after > bud ? `，超支 ${money(after - bud)}，這個月先停手` : '');
     const item = $('#bNote').value.trim();
     withUndo(msg, () => {
       pinMonth(ym);
@@ -349,17 +377,17 @@
     $('#vRows').innerHTML = vRows.map((r, i) => `<div class="vrow" data-i="${i}">
       <div class="row"><input data-f="note" class="grow" value="${esc(r.note)}" placeholder="品項" aria-label="第 ${i + 1} 筆品項">
         <input data-f="amount" type="number" inputmode="numeric" min="0" step="any" value="${r.amount ?? ''}" placeholder="金額" aria-label="第 ${i + 1} 筆金額" style="width:100px"></div>
-      <div class="row"><select data-f="env" class="grow" aria-label="第 ${i + 1} 筆信封"><option value="">請選信封</option>${ENV_IDS.map(id => `<option value="${id}">${esc(envName(id))}</option>`).join('')}<option value="skip">不記這筆</option></select>
+      <div class="row"><select data-f="env" class="grow" aria-label="第 ${i + 1} 筆信封"><option value="">請選信封</option>${envOptions()}<option value="skip">不記這筆</option></select>
         <input data-f="date" type="date" value="${r.date}" aria-label="第 ${i + 1} 筆日期" style="width:140px"></div>
       ${r.income ? '<div class="muted">收入不會記進信封，請到「分配」加。真的要記就選一個信封。</div>' : ''}</div>`).join('');
-    $('#vRows').querySelectorAll('[data-f=env]').forEach((s, i) => { s.value = vRows[i].env; });
+    $('#vRows').querySelectorAll('[data-f=env]').forEach((s, i) => { s.value = vRows[i].env; if (!s.value) vRows[i].env = ''; });
     vSummary();
   }
   const vPicked = () => vRows.filter(r => r.env !== 'skip');
   // 這幾筆記下去會超支的信封
   function vOvers(rows) {
     const add = {};
-    rows.forEach(r => { if (r.env && r.env !== SAVE_ENV && r.amount > 0) { const k = r.date.slice(0, 7) + r.env; add[k] = (add[k] || 0) + r.amount; } });
+    rows.forEach(r => { if (r.env && !isSave(r.env) && r.amount > 0) { const k = r.date.slice(0, 7) + r.env; add[k] = (add[k] || 0) + r.amount; } });
     return Object.entries(add).map(([k, sum]) => {
       const ym = k.slice(0, 7), id = k.slice(7), { plan, spent } = monthStats(ym);
       return { id, over: spent[id] + sum - (plan.alloc[id] || 0) };
@@ -488,11 +516,29 @@
     const row = e.target.closest('.env');
     if (!row) return;
     openEnv = openEnv === row.dataset.env ? null : row.dataset.env;
-    $('#bEnv').value = row.dataset.env;
+    if (shownEnvs().some(e => e.id === row.dataset.env)) $('#bEnv').value = row.dataset.env;
     renderBudget();
   });
 
   // ---------- 分配 ----------
+  let draftEnvs = []; // 分配頁正在編輯的信封，按「儲存」才寫進 data
+  const envRow = (e, amount) => `<tr data-row="${e.id}"><td><input data-name="${e.id}" value="${esc(e.name)}" aria-label="信封名稱">${e.type === 'save' ? '<span class="muted">存錢，不算花費</span>' : ''}</td>
+        <td><input data-amt="${e.id}" type="number" inputmode="numeric" min="0" step="any" value="${amount || ''}" aria-label="${esc(e.name)} 金額" style="text-align:right"></td>
+        <td class="num"><span data-pct="${e.id}"></span>${isCustom(e) ? `<button data-edel="${e.id}" aria-label="隱藏 ${esc(e.name)}">✕</button>` : ''}</td></tr>`;
+  function renderHidden() {
+    const list = draftEnvs.filter(e => e.hidden);
+    $('#envHidden').innerHTML = list.length ? '已隱藏：' + list.map(e => `<span class="chip">${esc(e.name)}<button data-eshow="${e.id}">恢復</button></span>`).join('') : '';
+  }
+  // 把信封放回表格裡該在的位置（花費的在儲蓄前面，存錢的在最後）
+  function showRow(e) {
+    const html = envRow(e, e.amount);
+    if (e.type === 'save') $('#bSetupTable tbody').insertAdjacentHTML('beforeend', html);
+    else $(`[data-row="${SAVE_ENV}"]`).insertAdjacentHTML('beforebegin', html);
+    setupDirty = true;
+    renderHidden();
+    updateAllocMsg();
+    $(`[data-amt="${e.id}"]`).focus();
+  }
   function renderSetup() {
     const plan = monthPlan(viewYm);
     $('#setupTitle').textContent = `收入與信封分配（${ymLabel(viewYm)}起）`;
@@ -500,9 +546,9 @@
     $('#bIncomes').innerHTML = '';
     list.forEach(x => addIncomeRow(x.name, x.amount));
     $('#bSetupTable').innerHTML = '<tr><th>信封</th><th class="num">金額</th><th class="num">比例</th></tr>' +
-      data.envelopes.map(e => `<tr><td><input data-name="${e.id}" value="${esc(e.name)}" aria-label="信封名稱"></td>
-        <td><input data-amt="${e.id}" type="number" inputmode="numeric" min="0" step="any" value="${plan.alloc[e.id] || ''}" aria-label="${esc(e.name)} 金額" style="text-align:right"></td>
-        <td class="num" data-pct="${e.id}"></td></tr>`).join('');
+      shownEnvs().map(e => envRow(e, plan.alloc[e.id])).join('');
+    draftEnvs = clone(data.envelopes);
+    renderHidden();
     updateAllocMsg();
   }
   function addIncomeRow(name, amount) {
@@ -521,12 +567,12 @@
   }
   function setupValues() {
     const incomes = incomeValues(), income = sumIncomes(incomes);
-    const alloc = Object.fromEntries(ENV_IDS.map(id => [id, parseFloat($(`[data-amt="${id}"]`).value) || 0]));
+    const alloc = Object.fromEntries(draftEnvs.filter(e => !e.hidden).map(e => [e.id, parseFloat($(`[data-amt="${e.id}"]`).value) || 0]));
     return { income, incomes, alloc };
   }
   function updateAllocMsg() {
     const { income, alloc } = setupValues(), total = Object.values(alloc).reduce((a, b) => a + b, 0);
-    ENV_IDS.forEach(id => { $(`[data-pct="${id}"]`).textContent = income ? Math.round(alloc[id] / income * 100) + '%' : ''; });
+    Object.keys(alloc).forEach(id => { $(`[data-pct="${id}"]`).textContent = income ? Math.round(alloc[id] / income * 100) + '%' : ''; });
     $('#bIncomeTotal').textContent = money(income);
     const m = $('#bAllocMsg');
     m.className = 'muted';
@@ -549,29 +595,84 @@
     updateAllocMsg();
   });
   $('#bSuggest').addEventListener('click', () => {
-    const { income } = setupValues();
+    const { income, alloc } = setupValues();
     if (!income) { toast('先填每月可用收入'); $('#bIncomes [data-iamt]').focus(); return; }
-    let rest = income;
+    // 自己新增的信封沒有建議比例：金額照填的，剩下的再按比例分
+    const avail = income - draftEnvs.filter(e => isCustom(e) && !e.hidden).reduce((s, e) => s + alloc[e.id], 0);
+    if (avail <= 0) { toast('自己新增的信封已經把收入分完了，先把金額調低'); return; }
+    let rest = avail;
     ENV_IDS.forEach((id, i) => {
       // 取整到百元，零頭全部放進儲蓄
-      const v = id === SAVE_ENV ? rest : Math.floor(income * ENVS[i][1] / 100 / 100) * 100;
+      const v = id === SAVE_ENV ? rest : Math.floor(avail * ENVS[i][1] / 100 / 100) * 100;
       rest -= v;
       $(`[data-amt="${id}"]`).value = v;
     });
     setupDirty = true;
     updateAllocMsg();
   });
+  const nameNow = e => { const i = $(`[data-name="${e.id}"]`); return (i && i.value.trim()) || e.name; };
+  $('#envAdd').addEventListener('click', () => {
+    const name = $('#envNew').value.trim(), save = $('#envType').value === 'save';
+    if (!name) { toast('先輸入信封名稱'); $('#envNew').focus(); return; }
+    if (syncCfg && !base.envs) { toast('要先更新試算表的 Apps Script，再到「設定」按立即同步，才能新增信封'); return; }
+    let e = draftEnvs.find(x => itemKey(x.hidden ? x.name : nameNow(x)) === itemKey(name));
+    if (e && !e.hidden) { toast(`已經有「${name}」了`); return; }
+    if (e && (e.type === 'save') !== save) { toast(`有一個已隱藏的「${name}」，類型不一樣：請換個名稱，或按「恢復」`); return; }
+    if (e) { delete e.hidden; toast(`「${name}」之前隱藏過，已經恢復，按「儲存」生效`); }
+    else {
+      e = { id: 'x' + uid(), name, amount: 0, ...(save ? { type: 'save' } : {}) };
+      draftEnvs.push(e);
+      toast(`已加上「${name}」，填好金額按「儲存」`);
+    }
+    $('#envNew').value = '';
+    showRow(e);
+  });
+  $('#bSetupTable').addEventListener('click', ev => {
+    const b = ev.target.closest('[data-edel]');
+    if (!b) return;
+    const e = draftEnvs.find(x => x.id === b.dataset.edel);
+    if (data.envelopes.some(x => x.id === e.id)) { e.name = nameNow(e); e.amount = 0; e.hidden = true; toast(`隱藏「${e.name}」，按「儲存」生效；以前的帳會留著`); }
+    else draftEnvs = draftEnvs.filter(x => x !== e); // 剛加、還沒儲存過的直接拿掉
+    b.closest('tr').remove();
+    setupDirty = true;
+    renderHidden();
+    updateAllocMsg();
+  });
+  $('#envHidden').addEventListener('click', ev => {
+    const b = ev.target.closest('[data-eshow]');
+    if (!b) return;
+    const e = draftEnvs.find(x => x.id === b.dataset.eshow);
+    delete e.hidden;
+    showRow(e);
+  });
   $('#bSaveSetup').addEventListener('click', () => {
+    // 試算表的明細是用名稱認信封，所以不能同名
+    const names = draftEnvs.map(e => itemKey(e.hidden ? e.name : nameNow(e)));
+    const dup = draftEnvs.find((e, i) => !e.hidden && names.some((n, j) => j !== i && n === names[i]));
+    if (dup) { toast(`「${nameNow(dup)}」和另一個信封同名，請改名`); $(`[data-name="${dup.id}"]`).focus(); return; }
     const { income, incomes, alloc } = setupValues();
     setupDirty = false;
+    const plans = { [viewYm]: monthPlan(viewYm).alloc }, monthPlan0 = ym => (data.months[ym] || { alloc: plans[ym] || {} }).alloc;
     withUndo('已儲存信封分配', () => {
       data.income = income;
       data.setupAt = Date.now();
       data.incomes = incomes;
-      data.envelopes.forEach(e => { e.name = $(`[data-name="${e.id}"]`).value.trim() || e.name; e.amount = alloc[e.id]; });
+      const had = data.envelopes;
+      data.envelopes = keepEnvs(draftEnvs.map(e => ({ ...e, name: e.hidden ? e.name : nameNow(e), amount: alloc[e.id] || 0 })), had); // 編輯途中別台新增的也留著
+      data.envelopes.forEach(e => {
+        if (!e.hidden && !(e.id in alloc)) alloc[e.id] = e.amount;
+        // 新信封的名稱以前歸在別的信封：忘掉舊的，之後打這個名稱就歸到新信封
+        if (!had.some(x => x.id === e.id)) Object.keys(data.items).forEach(n => { if (itemKey(n) === itemKey(e.name)) delete data.items[n]; });
+      });
+      // 隱藏的信封：那個月已經記過帳就留著當月預算，不然會變成超支
+      const forMonth = ym => {
+        const out = { ...alloc }, old = monthPlan0(ym);
+        data.envelopes.forEach(e => { if (e.hidden && old[e.id] && data.tx.some(t => t.env === e.id && t.date.slice(0, 7) === ym)) out[e.id] = old[e.id]; });
+        return out;
+      };
       // 套用到正在看的月份，以及之後已建立的月份；之前的月份保留原本預算
-      data.months[viewYm] = { income, incomes, alloc };
-      Object.keys(data.months).forEach(k => { if (k > viewYm) data.months[k] = { income, incomes: incomes.map(x => ({ ...x })), alloc: { ...alloc } }; });
+      data.months[viewYm] = { income, incomes, alloc: forMonth(viewYm) };
+      Object.keys(data.months).forEach(k => { if (k > viewYm) data.months[k] = { income, incomes: incomes.map(x => ({ ...x })), alloc: forMonth(k) }; });
     });
   });
 
@@ -579,7 +680,7 @@
   function renderItems() {
     const names = Object.keys(data.items).sort((a, b) => a.localeCompare(b, 'zh-Hant'));
     $('#itemList').innerHTML = names.length
-      ? ENV_IDS.map(id => {
+      ? data.envelopes.map(({ id }) => {
         const list = names.filter(n => data.items[n] === id);
         return list.length ? `<div class="items"><b>${esc(envName(id))}</b>${list.map(n => `<span class="chip">${esc(n)}<button data-forget="${esc(n)}" aria-label="忘記 ${esc(n)}">✕</button></span>`).join('')}</div>` : '';
       }).join('')
@@ -641,6 +742,7 @@
     if (useInc) {
       out.income = inc.income; out.incomes = inc.incomes; out.envelopes = inc.envelopes; out.setupAt = inc.setupAt;
     }
+    out.envelopes = keepEnvs(out.envelopes, (useInc ? local : inc).envelopes);
     for (const k of new Set([...Object.keys(local.months), ...Object.keys(inc.months)])) {
       const a = local.months[k], b = inc.months[k];
       out.months[k] = JSON.parse(JSON.stringify(a && b ? (useInc ? b : a) : a || b));
@@ -685,17 +787,21 @@
   const canonSettings = s => s ? {
     income: +s.income || 0,
     incomes: (s.incomes || []).map(x => ({ name: String(x.name || ''), amount: +x.amount || 0 })),
-    envelopes: (s.envelopes || []).map(e => ({ id: String(e.id), name: String(e.name || ''), amount: +e.amount || 0 })),
+    envelopes: normEnvs(s.envelopes),
     setupAt: +s.setupAt || 0,
   } : null;
   // people：試算表的程式支不支援記帳人（舊版 apps-script.gs 會把 by 丟掉）
-  const canonState = S => ({ people: !!(S && S.people), settings: canonSettings(S && S.settings), months: (S && S.months) || {}, items: (S && S.items) || {}, tx: ((S && S.tx) || []).map(canonTx) });
+  // envs：試算表的程式認不認得自己新增的信封（v0.10.0 起）
+  const canonState = S => ({ people: !!(S && S.people), envs: !!(S && S.envs), settings: canonSettings(S && S.settings), months: (S && S.months) || {}, items: (S && S.items) || {}, tx: ((S && S.tx) || []).map(canonTx) });
   const toShape = d => canonState({ settings: d, months: d.months, items: d.items, tx: d.tx });
   // 試算表的狀態 → App 的資料；在試算表補記、信封名稱對不上的，用品項自動歸類（之後同步會把歸好的信封寫回去）
-  const fromShape = S => normBudget({
-    ...(S.settings || {}), months: clone(S.months), items: clone(S.items),
-    tx: S.tx.map(t => ({ ...t, env: ENV_IDS.includes(t.env) ? t.env : guessEnv(t.note, S.items) || 'e9' })),
-  });
+  const fromShape = S => {
+    const envs = normEnvs(S.settings && S.settings.envelopes);
+    return normBudget({
+      ...(S.settings || {}), months: clone(S.months), items: clone(S.items),
+      tx: S.tx.map(t => ({ ...t, env: envs.some(e => e.id === t.env) ? t.env : guessEnv(t.note, S.items, envs) || 'e9' })),
+    });
+  };
   function diffOps(base, cur, people = base.people) {
     const cmp = t => stable(people ? t : { ...t, by: '' });
     const ops = [], old = new Map(base.tx.map(t => [t.id, t])), now = new Set();
@@ -714,7 +820,7 @@
     for (const op of ops) {
       if (op.op === 'put') { const i = st.tx.findIndex(x => x.id === op.tx.id); if (i >= 0) st.tx[i] = op.tx; else st.tx.push(op.tx); }
       else if (op.op === 'del') st.tx = st.tx.filter(x => x.id !== op.id);
-      else if (op.op === 'settings') { if (!st.settings || op.settings.setupAt >= st.settings.setupAt) st.settings = op.settings; }
+      else if (op.op === 'settings') { if (!st.settings || op.settings.setupAt >= st.settings.setupAt) st.settings = { ...op.settings, envelopes: keepEnvs(op.settings.envelopes, st.settings && st.settings.envelopes) }; }
       else if (op.op === 'months') for (const k of Object.keys(op.months)) { if (!st.months[k] || op.setupAt >= (st.settings ? st.settings.setupAt : 0)) st.months[k] = op.months[k]; }
       else if (op.op === 'item') st.items[op.name] = op.env;
       else if (op.op === 'unitem') delete st.items[op.name];
@@ -729,7 +835,14 @@
     if (!homeAt) return ops; // 試算表還沒有人設定過：照常上傳
     const out = [];
     for (const op of ops) {
-      if (op.op === 'settings') { if (!first && op.settings.setupAt >= homeAt) out.push(op); continue; }
+      if (op.op === 'settings') {
+        const home = S.settings.envelopes, mine = op.settings.envelopes;
+        if (!first && op.settings.setupAt >= homeAt) { out.push({ ...op, settings: { ...op.settings, envelopes: keepEnvs(mine, home) } }); continue; }
+        // 用家裡的分配；但這台新增、而且記過帳的信封要帶過去，不然那些帳會找不到信封
+        const extra = mine.filter(e => isCustom(e) && !home.some(x => x.id === e.id) && ops.some(o => o.op === 'put' && o.tx.env === e.id));
+        if (extra.length) out.push({ op: 'settings', settings: { ...S.settings, envelopes: keepEnvs(home, extra.map(e => ({ ...e, amount: 0 }))) } });
+        continue;
+      }
       if (op.op !== 'months') { out.push(op); continue; }
       const stale = first || op.setupAt < homeAt;
       const months = Object.fromEntries(Object.entries(op.months).filter(([k, m]) => {
@@ -757,11 +870,11 @@
   }
   async function callSheet(ops, cfg = syncCfg) {
     let res, j;
-    try { res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, ops }) }); }
+    try { res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, ops, envs: true }) }); }
     catch { throw new Error('連不上試算表（沒有網路，或網址不對、部署時存取權沒選「所有人」）'); }
     try { j = await res.json(); } catch { throw new Error('試算表回應看不懂（網址要是 Apps Script 部署的 …/exec）'); }
     if (!j.ok) throw new Error(j.error || '同步失敗');
-    return canonState({ ...j.state, people: j.people });
+    return canonState({ ...j.state, people: j.people, envs: j.envs });
   }
   async function syncNow(interactive) {
     if (!syncCfg) return;
@@ -822,7 +935,8 @@
       : syncing ? '同步中…'
       : syncState.ok === false ? `同步失敗：${syncState.msg}` + (n ? `。還有 ${n} 項變更存在這台，連上後會自動補傳。` : '')
       : (syncState.msg || '已連線') + (n ? `，還有 ${n} 項變更待上傳` : '') +
-        (syncState.ok && me && !base.people ? '。試算表的程式是舊版，記帳人的名字還不會同步，請照設定說明更新 Apps Script。' : '');
+        (syncState.ok && me && !base.people ? '。試算表的程式是舊版，記帳人的名字還不會同步，請照設定說明更新 Apps Script。' : '') +
+        (syncState.ok && !base.envs && data.envelopes.some(isCustom) ? '。試算表的程式是舊版，還不認得自己新增的信封，請照設定說明更新 Apps Script。' : '');
   }
   let switchTo = null; // 等使用者選「合併」或「換成那一份」的試算表 { url, key }
   function closeSwitch() { switchTo = null; $('#sySwitch').hidden = true; }

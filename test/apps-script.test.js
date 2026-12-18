@@ -11,7 +11,7 @@ const mk=()=>{const s=[];return{s,getSheetByName:n=>s.find(x=>x.n===n)||null,ins
 const p2=n=>String(n).padStart(2,'0');
 const Utilities={formatDate:(d,_,f)=>`${d.getFullYear()}-${p2(d.getMonth()+1)}`+(f.endsWith('dd')?'-'+p2(d.getDate()):''),parseDate:s=>{const[y,m,d]=s.split('-');return new Date(y,m-1,d)},getUuid:()=>'abcdef-1234567890'};
 const any=()=>chain({});const SpreadsheetApp={newDataValidation:any,newConditionalFormatRule:any};
-const load=src=>new Function('SpreadsheetApp','Utilities',src+';return{readState_,writeState_,applyOps_}')(SpreadsheetApp,Utilities);
+const load=src=>new Function('SpreadsheetApp','Utilities',src+';return{readState_,writeState_,applyOps_,handle_}')(SpreadsheetApp,Utilities);
 const N=load(fs.readFileSync(path.join(__dirname,'../apps-script.gs'),'utf8'));
 const st0=()=>({settings:{income:100,incomes:[{name:'薪水',amount:100}],envelopes:Array.from({length:10},(_,i)=>({id:'e'+(i+1),name:'信封'+(i+1),amount:10})),setupAt:5},months:{},items:{},tx:[]});
 const ym=Utilities.formatDate(new Date(),'','yyyy-MM'),Y=ym.slice(0,4);
@@ -44,4 +44,23 @@ assert(rowOf(g2,'Amy')&&rowOf(g2,'媽媽'));assert.equal(rowOf(g2,'amy'),undefin
 // 在試算表手動補記的一列
 Object.assign(g,{'6,1':new Date(+Y,0,9),'6,2':'手動','6,3':'信封2','6,4':50,'6,5':'','6,6':'媽媽'});
 r=N.readState_(ss);const m=r.tx.find(t=>t.note==='手動');assert(m.by==='媽媽'&&m.env==='e2'&&m.id&&r.dirty);
+// 自己新增的信封：花費型排在儲蓄前、存錢型不算花費；隱藏的只有用過的年份才列
+{
+  const s=mk(),a=st0(),E=a.settings.envelopes;E.push({id:'xinv',name:'投資',amount:30,type:'save'},{id:'xtrip',name:'旅遊',amount:20},{id:'xold',name:'沒用過',amount:0,hidden:true});
+  const put=(id,env,by)=>({op:'put',tx:{id,date:ym+'-04',note:id,env,amount:9,by}});
+  N.applyOps_(a,[put('a','xinv','爸爸'),put('b','xtrip','爸爸')]);N.writeState_(s,a);
+  const g=s.getSheetByName(Y).g,rows=n=>Object.keys(g).filter(k=>k.endsWith(',8')&&g[k]===n).map(k=>+k.split(',')[0]).sort((x,y)=>x-y);
+  const [b1]=rows('信封1'),[bt]=rows('旅遊'),[bs]=rows('信封10'),[bi,si]=rows('投資'),tot=rows('可花預算（不含儲蓄）')[0];
+  assert.deepEqual([bt,bs,bi],[b1+9,b1+10,b1+11]);assert.equal(g[[tot,mc]],`=SUM(${L}${b1}:${L}${bt})`);
+  assert.equal(g[[rows('花費合計（不含儲蓄）')[0],mc]],`=SUM(${L}${rows('信封1')[1]}:${L}${rows('旅遊')[1]})`);
+  assert(g[[rows('爸爸')[0],mc]].includes(`$C$4:$C,"<>"&$H$${si-1},$C$4:$C,"<>"&$H$${si},$A$4`));
+  assert.equal(rows('投資（還差）').length,1);assert.equal(rows('沒用過').length,0);
+  assert.deepEqual(N.readState_(s).tx.map(t=>t.env).sort(),['xinv','xtrip']);
+  // 舊版 App 沒送 envs：擋下來，什麼都不改
+  const src=fs.readFileSync(path.join(__dirname,'../apps-script.gs'),'utf8').replace('"請改成你自己的密碼";','"pw";');
+  const H=new Function('SpreadsheetApp','Utilities','LockService','ContentService',src+';return handle_')({...SpreadsheetApp,getActiveSpreadsheet:()=>s,newDataValidation:any,newConditionalFormatRule:any},Utilities,{getScriptLock:()=>({waitLock(){},releaseLock(){}})},{createTextOutput:t=>({setMimeType:()=>JSON.parse(t)}),MimeType:{}});
+  const before=JSON.stringify(g),del=[{op:'del',id:'a'}];
+  const no=H({key:'pw',ops:del});assert(!no.ok&&/舊版/.test(no.error));assert.equal(JSON.stringify(s.getSheetByName(Y).g),before);
+  const yes=H({key:'pw',ops:del,envs:true});assert(yes.ok&&yes.envs&&yes.state.tx.length===1);
+}
 console.log('GS OK');

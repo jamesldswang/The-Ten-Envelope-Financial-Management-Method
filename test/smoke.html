@@ -256,9 +256,9 @@ async function run(w, d) {
     const gs = await (await fetch('../apps-script.gs')).text();
     const GS = new Function(gs + '; return { applyOps_ };')();
     const URL_ = 'https://script.google.com/macros/s/TEST/exec', URL2 = 'https://script.google.com/macros/s/OTHER/exec';
-    let store = { settings: null, months: {}, items: {}, tx: [] }, store2 = null, offline = false, people = true, lastOps = null, calls = 0;
+    let store = { settings: null, months: {}, items: {}, tx: [] }, store2 = null, offline = false, people = true, envsOk = true, lastBody = null, lastOps = null, calls = 0;
     const realFetch = w.fetch;
-    w.fetch = async (url, opt) => {
+    const fake = w.fetch = async (url, opt) => {
       if (url !== URL_ && url !== URL2) return realFetch(url, opt);
       const st = url === URL2 ? store2 : store;
       calls++;
@@ -266,10 +266,10 @@ async function run(w, d) {
       const p = JSON.parse(opt.body);
       const reply = o => new w.Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } });
       if (p.key !== 'pw') return reply({ ok: false, error: '密碼不正確' });
-      lastOps = p.ops;
+      lastOps = p.ops; lastBody = p;
       GS.applyOps_(st, p.ops);
       if (!people) st.tx.forEach(t => { delete t.by; }); // 舊版 apps-script.gs 沒有記帳人
-      return reply({ ok: true, people, state: JSON.parse(JSON.stringify(st)) });
+      return reply({ ok: true, people, envs: envsOk, state: JSON.parse(JSON.stringify(st)) });
     };
     const syn = () => d.getElementById('syStatus').textContent;
     d.querySelector('nav button[data-page=pageSet]').click();
@@ -435,6 +435,62 @@ async function run(w, d) {
     ok(el('sySwitch').hidden && cfgUrl() === URL_, '重連同一份不用問');
     disconnect(); store2 = sheet2(); freshDevice(); await connect2();
     ok(el('sySwitch').hidden && cfgUrl() === URL2 && bud().tx.length === 1, '這台沒有帳就直接連');
+
+    // 自己新增的信封（目前連著 URL2，這台只有別家的一筆帳）
+    const page = p => d.querySelector(`nav button[data-page=${p}]`).click();
+    const addEnv = (name, type) => { set('#envNew', name); el('envType').value = type; el('envAdd').click(); };
+    const own = (name, b = bud()) => b.envelopes.find(e => e.name === name), amtOf = id => `[data-amt="${id}"]`;
+    const msg = () => el('toastMsg').textContent, pick = n => set('#bNote', n), opts = () => [...el('bEnv').options].map(o => o.textContent);
+    const saveSetup = async () => { await sleep(5); el('bSaveSetup').click(); await sleep(1300); };
+    page('pageSetup');
+    envsOk = false; el('syNow').click(); await sleep(300);
+    addEnv('投資', 'save');
+    ok(/先更新試算表/.test(msg()) && d.querySelectorAll('[data-amt]').length === 10, '試算表程式是舊版：先不給新增');
+    envsOk = true; el('syNow').click(); await sleep(300);
+    addEnv('投資', 'save'); const iId = d.querySelector('#bSetupTable tr:last-child').dataset.row; set(amtOf(iId), '3000');
+    addEnv('旅遊', 'spend'); const tr = [...d.querySelectorAll('#bSetupTable [data-row]')].map(x => x.dataset.row), tId = tr[9]; set(amtOf(tId), '2000');
+    ok(tr.length === 12 && tr[10] === 'e10' && tr[11] === iId && !own('投資'), '新增信封：花費的在儲蓄前、存錢的在最後，還沒儲存不生效');
+    addEnv('旅遊', 'spend'); ok(/已經有/.test(msg()), '同名不給加');
+    await saveSetup();
+    ok(own('投資').type === 'save' && own('旅遊').amount === 2000 && bud().months[ym].alloc[iId] === 3000 && lastBody.envs === true, '儲存後信封生效');
+    ok(own('投資', store2.settings) && store2.months[ym].alloc[tId] === 2000, '新信封同步到試算表');
+    const quiet = calls; await sleep(1500); ok(calls === quiet, '同步完就停，不會一直重送 ' + (calls - quiet));
+    ok(opts().length === 12 && opts()[11] === '投資', '記帳選單有新信封');
+    page('pageBudget');
+    set('#bDate', ym + '-02'); pick('投資'); ok(env() === iId, '品項和新信封同名就歸過去 ' + env()); 
+    const head0 = el('headSum').textContent;
+    set('#bAmt', '1500'); el('bAdd').click(); await sleep(1300);
+    ok(el('headSum').textContent === head0 && /已存 \$1,500/.test(el('bSum').textContent), '存錢型不算花費，算已存');
+    pick('機票'); set('#bEnv', tId); set('#bAmt', '2500'); el('bAdd').click();
+    ok(/旅遊.*超支 \$500/.test(msg()) && el('headSum').textContent !== head0, '花費型會算花費、提醒超支'); await sleep(1300);
+    ok(store2.tx.find(t => t.note === '機票').env === tId && store2.tx.find(t => t.note === '投資').envName === '投資', '新信封的帳在試算表歸對信封');
+    // 別台（還沒收到新信封）存了分配：新信封不能不見
+    GS.applyOps_(store2, [{ op: 'settings', settings: { ...JSON.parse(JSON.stringify(store2.settings)), envelopes: store2.settings.envelopes.filter(e => /^e/.test(e.id)), setupAt: Date.now() } }]);
+    el('syNow').click(); await sleep(400);
+    ok(own('投資') && own('旅遊') && bud().tx.find(t => t.note === '機票').env === tId, '別台存分配，新信封還在');
+    // 隱藏：舊帳留著，當月預算留著
+    page('pageSetup'); d.querySelector(`[data-edel="${tId}"]`).click(); await saveSetup();
+    ok(own('旅遊').hidden && !opts().includes('旅遊') && bud().tx.find(t => t.note === '機票').env === tId && bud().months[ym].alloc[tId] === 2000, '隱藏：選單沒有了，舊帳和當月預算留著');
+    ok(/旅遊/.test(el('bEnvs').textContent) && /已隱藏/.test(el('envHidden').textContent), '隱藏的信封：記過帳的月份還看得到');
+    pick('機票'); ok(env() !== tId, '隱藏後不再自動歸過去'); pick('');
+    d.querySelector(`[data-eshow="${tId}"]`).click(); set(amtOf(tId), '2600'); await saveSetup();
+    ok(!own('旅遊').hidden && opts().includes('旅遊') && own('旅遊', store2.settings).amount === 2600, '恢復信封');
+    // 復原新增：試算表不會又帶回來
+    addEnv('寵物', 'spend'); await sleep(5); el('bSaveSetup').click(); await sleep(1000); el('toastUndo').click(); await sleep(1500);
+    ok((!own('寵物') || own('寵物').hidden) && !opts().includes('寵物') && opts().includes('旅遊'), '復原新增信封');
+    // 建議比例：自己新增的照填，合計剛好等於收入
+    el('bSuggest').click();
+    ok([...d.querySelectorAll('[data-amt]')].reduce((s, i) => s + +i.value, 0) === 12000 && d.querySelector(amtOf(tId)).value === '2600', '建議比例會扣掉自己新增的');
+    set('[data-name=e2]', '旅遊'); el('bSaveSetup').click(); ok(/同名/.test(msg()) && own('旅遊').id === tId && !bud().envelopes.some(e => e.id === 'e2' && e.name === '旅遊'), '改成同名不給存 ' + msg());
+    page('pageBudget'); el('bNext').click(); el('bPrev').click();
+    // 新裝置自己新增信封、記了帳才連線：家裡的分配不變，信封和帳都帶過去
+    disconnect(); freshDevice(); store2 = sheet2();
+    page('pageSetup'); addEnv('露營', 'spend'); const cId = own('露營') ? '' : d.querySelectorAll('#bSetupTable [data-row]')[9].dataset.row;
+    el('bSaveSetup').click(); page('pageBudget'); set('#bDate', ym + '-02'); pick('帳篷'); set('#bEnv', cId); set('#bAmt', '900'); el('bAdd').click();
+    w.localStorage.removeItem('envelope-budget-last'); w.location.reload(); await new Promise(r => f.addEventListener('load', r, { once: true }));
+    w = f.contentWindow; d = w.document; w.confirm = () => true; w.fetch = fake;
+    await connect2();
+    ok(own('露營') && bud().income === 12000 && store2.settings.income === 12000 && store2.tx.find(t => t.note === '帳篷').env === cId, '新裝置連線：家裡分配不變，新信封和帳一起帶過去');
 
     disconnect();
     ok(joinHint() && joinHint().hidden, '已經設定過的裝置不提示');
