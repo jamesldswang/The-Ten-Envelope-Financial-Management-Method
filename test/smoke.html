@@ -21,6 +21,14 @@ async function run(w, d) {
   const bud = () => JSON.parse(w.localStorage.getItem('envelope-budget'));
   const set = (id, v) => { const el = d.querySelector(id); el.value = v; el.dispatchEvent(new w.Event('input', { bubbles: true })); };
   const pad = n => String(n).padStart(2, '0'), now = new Date(), ym = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+  // 大部分測試不管支付：沒選就自動選現金；測支付時 autoPay 關掉
+  let autoPay = true;
+  const hookPay = () => d.addEventListener('click', e => {
+    if (!autoPay) return;
+    if (e.target.id === 'bAdd' && !d.querySelector('#bPay [aria-pressed=true]')) d.querySelector('#bPay [data-pay=p1]').click();
+    if (e.target.id === 'vAdd' && !d.getElementById('vPay').hidden) d.querySelector('#vPay [data-pay=p1]').click();
+  }, true);
+  hookPay();
   try {
     ok(!d.getElementById('pageSetup').hidden, '沒設定收入時先開「分配」頁');
     ok(d.querySelectorAll('#bEnvs .env').length === 10, '10 個信封');
@@ -50,7 +58,9 @@ async function run(w, d) {
     d.getElementById('bSuggest').click();
     set('[data-amt=e1]', '20000');
     ok(/超出收入/.test(d.getElementById('bAllocMsg').textContent), '超出收入提示');
-    set('[data-amt=e1]', '10000');
+    set('[data-pct=e1]', '12.5');
+    ok(d.querySelector('[data-amt=e1]').value === '6250' && d.querySelector('[data-pct=e1]').value === '12.5' && /還有 \$3,750（7.5%）沒分配/.test(d.getElementById('bAllocMsg').textContent), '填比例換算金額 ' + d.getElementById('bAllocMsg').textContent);
+    set('[data-amt=e1]', '10000'); ok(d.querySelector('[data-pct=e1]').value === '20', '填金額換算比例');
     set('[data-name=e1]', '吃飯');
     d.getElementById('bSaveSetup').click();
     ok(bud().income === 50000 && bud().incomes.length === 2 && bud().incomes[1].name === '兼職' && bud().envelopes[0].name === '吃飯' && bud().envelopes[0].amount === 10000, '儲存分配');
@@ -220,7 +230,7 @@ async function run(w, d) {
     ok(V('vText').value === '' && V('vStatus').textContent === '昨天晚餐三', '辨識途中只顯示、不收');
     say(['昨天晚餐三百']); say(['昨天晚餐三百'], ['加油一千二生活費五千']);
     ok(V('vText').value === '昨天晚餐三百，加油一千二生活費五千', '每句只收一次 ' + V('vText').value);
-    ok(JSON.stringify(rowsV()) === JSON.stringify([['晚餐', '300', 'e1', day(-1)], ['加油', '1200', 'e2', day(-1)], ['生活費', '5000', '', day(-1)]]), '拆成三筆、歸信封、帶日期 ' + JSON.stringify(rowsV()));
+    ok(JSON.stringify(rowsV()) === JSON.stringify([['晚餐', '300', 'e1', '', day(-1)], ['加油', '1200', 'e2', '', day(-1)], ['生活費', '5000', '', '', day(-1)]]), '拆成三筆、歸信封、帶日期 ' + JSON.stringify(rowsV()));
     const r1 = sr; sr.onend();
     ok(starts === 2 && sr === r1, '停頓後自動接著聽');
     setV(1, 'amount', '1300');
@@ -252,11 +262,12 @@ async function run(w, d) {
     ok(V('vBox').hidden && !V('oneBox').hidden, '切回一筆一筆打');
     set('#bNote', '花椰菜'); ok(env() === 'e1', '菜名也會自動歸類 ' + env()); set('#bNote', '');
 
+    const micOff = () => { if (d.getElementById('vMic').classList.contains('on')) d.getElementById('vMic').click(); };
     // Google 試算表同步：用 apps-script.gs 的資料邏輯當假的伺服器
     const gs = await (await fetch('../apps-script.gs')).text();
     const GS = new Function(gs + '; return { applyOps_ };')();
     const URL_ = 'https://script.google.com/macros/s/TEST/exec', URL2 = 'https://script.google.com/macros/s/OTHER/exec';
-    let store = { settings: null, months: {}, items: {}, tx: [] }, store2 = null, offline = false, people = true, envsOk = true, lastBody = null, lastOps = null, calls = 0;
+    let store = { settings: null, months: {}, items: {}, tx: [] }, store2 = null, offline = false, people = true, envsOk = true, payOk = true, lastBody = null, lastOps = null, calls = 0;
     const realFetch = w.fetch;
     const fake = w.fetch = async (url, opt) => {
       if (url !== URL_ && url !== URL2) return realFetch(url, opt);
@@ -268,8 +279,9 @@ async function run(w, d) {
       if (p.key !== 'pw') return reply({ ok: false, error: '密碼不正確' });
       lastOps = p.ops; lastBody = p;
       GS.applyOps_(st, p.ops);
+      if (!payOk) { st.tx.forEach(t => { delete t.pay; }); delete st.pays; } // 舊版 apps-script.gs 沒有支付
       if (!people) st.tx.forEach(t => { delete t.by; }); // 舊版 apps-script.gs 沒有記帳人
-      return reply({ ok: true, people, envs: envsOk, state: JSON.parse(JSON.stringify(st)) });
+      return reply({ ok: true, people, envs: envsOk, payOk, state: JSON.parse(JSON.stringify(st)) });
     };
     const syn = () => d.getElementById('syStatus').textContent;
     d.querySelector('nav button[data-page=pageSet]').click();
@@ -535,6 +547,51 @@ async function run(w, d) {
     el('bPrev').click(); el('bPrev').click(); el('bPrev').click(); await hold(el('bMonth')); ok(/還沒有花費/.test(pie.textContent), '沒花費的月份'); el('pieClose').click();
     el('bNext').click(); el('bNext').click(); el('bNext').click();
 
+    // 支付方式與信用卡
+    autoPay = false;
+    page('pageBudget'); set('#bDate', ym + '-02');
+    const txOf = n => bud().tx.find(t => t.note === n), payBtn = id => d.querySelector(`#bPay [data-pay="${id}"]`), nPay = bud().tx.length;
+    pick('沒選支付'); set('#bEnv', 'e1'); set('#bAmt', '11'); el('bAdd').click();
+    ok(bud().tx.length === nPay && /先選怎麼付/.test(msg()) && el('bPay').classList.contains('need') && el('bAmt').value === '11', '沒選怎麼付就先問，不會記');
+    payBtn('p2').click(); el('bAdd').click();
+    ok(txOf('沒選支付').pay === 'p2' && !d.querySelector('#bPay [aria-pressed=true]') && /沒選支付・LINE Pay/.test(el('bTxs').textContent), '選了就記，下一筆重新問');
+    page('pageSet');
+    const addPay = (n, k) => { set('#payNew', n); el('payKind').value = k; el('payAdd').click(); };
+    const chg = (sel, v) => { const i = d.querySelector(sel); i.value = v; i.dispatchEvent(new w.Event('change', { bubbles: true })); };
+    addPay('玉山', 'card'); addPay('玉山', 'card'); ok(/已經有/.test(msg()), '支付不能同名');
+    const card = bud().pays.find(p => p.name === '玉山').id, row = id => `#payList [data-id="${id}"]`, dd = now.getDate();
+    ok(/先填結帳日/.test(el('bCards').textContent), '沒填結帳日會提醒');
+    chg(`${row(card)} [data-p=close]`, '40'); ok(/1 到 31/.test(msg()), '日期要 1 到 31');
+    const inp = d.querySelector(`${row(card)} [data-p=due]`);
+    chg(`${row(card)} [data-p=close]`, '31'); ok(d.querySelector(`${row(card)} [data-p=due]`) === inp, '改一格時其他欄位不重畫'); chg(`${row(card)} [data-p=due]`, '15');
+    chg(`${row('p2')} [data-p=link]`, card);
+    page('pageBudget'); set('#bDate', `${ym}-${pad(dd)}`); pick('刷卡買的'); set('#bEnv', 'e1'); payBtn(card).click(); set('#bAmt', '300'); el('bAdd').click();
+    const lastBill = () => [...d.querySelectorAll('.cardbill summary')].pop().textContent;
+    ok(/扣款 還在累積/.test(lastBill()) && /\$311/.test(lastBill()), '信用卡這期：刷卡加上綁定的 LINE Pay ' + lastBill());
+    await sleep(700);
+    ok(store2.pays.find(p => p.id === card).close === 31 && store2.tx.find(t => t.note === '刷卡買的').pay === card, '支付方式同步到試算表');
+    const c2 = calls; await sleep(1000); ok(calls === c2, '支付同步完就停');
+    // 語音
+    el('vToggle').click(); micOff(); set('#vText', '晚餐三百刷玉山，停車五十，咖啡八十');
+    const vp = () => [...d.querySelectorAll('#vRows [data-f=pay]')].map(x => x.value).join();
+    ok(vp() === card + ',,' && !el('vPay').hidden && /還有 2 筆/.test(el('vPayAsk').textContent), '語音：講了的認得，沒講的會問 ' + vp());
+    const n1 = bud().tx.length; el('vAdd').click(); ok(bud().tx.length === n1 && /第 2 筆還沒有選怎麼付/.test(msg()), '語音：沒選完不記');
+    set('#vText', '晚餐三百刷玉山，停車五十，咖啡八十，現金'); ok(vp() === card + ',p1,p1' && el('vPay').hidden, '語音：接著說「現金」就補上');
+    set('#vText', '晚餐三百刷玉山，停車五十，咖啡八十'); d.querySelector('#vPay [data-pay=p3]').click(); ok(vp() === card + ',p3,p3', '點一下補上沒說的');
+    el('vAdd').click(); ok(bud().tx.length === n1 + 3 && txOf('停車').pay === 'p3' && txOf('晚餐').pay === card, '語音記下支付'); el('vToggle').click();
+    // 隱藏、復原
+    page('pageSet'); d.querySelector(`${row('p3')} [data-phide]`).click(); ok(!payBtn('p3') && payBtn(card) && /Google Pay/.test(el('payHidden').textContent), '隱藏支付');
+    await sleep(900); el('toastUndo').click(); await sleep(1300); ok(payBtn('p3') && !store2.pays.find(p => p.id === 'p3').hidden, '隱藏可復原，同步後不會又不見');
+    // 別台改了支付；舊版試算表程式不會把支付弄丟、也不會一直重送
+    GS.applyOps_(store2, [{ op: 'pays', pays: [{ ...store2.pays.find(p => p.id === card), name: '玉山銀行', at: Date.now() + 5 }] }]); el('syNow').click(); await sleep(400);
+    ok(payBtn(card).textContent === '玉山銀行', '別台改名會同步過來');
+    payOk = false; el('syNow').click(); await sleep(500); const c3 = calls; await sleep(1000);
+    ok(txOf('刷卡買的').pay === card && payBtn(card) && calls === c3 && /支付方式還不會同步/.test(syn()), '試算表是舊版：支付留在這台並提醒');
+    payOk = true; el('syNow').click(); await sleep(1200);
+    ok(store2.tx.find(t => t.note === '刷卡買的').pay === card && store2.pays.find(p => p.id === card), '更新後自動補傳支付');
+    page('pageBudget'); await hold(el('bMonth')); ok(/怎麼付的/.test(pie.textContent) && /玉山銀行/.test(pie.textContent), '月份圖列出怎麼付的'); el('pieClose').click();
+    autoPay = true;
+
     // 清空全部：連著試算表時先選範圍
     const nAll = bud().tx.length;
     el('wipeBtn').click();
@@ -554,7 +611,7 @@ async function run(w, d) {
     page('pageSetup'); addEnv('露營', 'spend'); const cId = own('露營') ? '' : d.querySelectorAll('#bSetupTable [data-row]')[9].dataset.row;
     el('bSaveSetup').click(); page('pageBudget'); set('#bDate', ym + '-02'); pick('帳篷'); set('#bEnv', cId); set('#bAmt', '900'); el('bAdd').click();
     w.localStorage.removeItem('envelope-budget-last'); w.location.reload(); await new Promise(r => f.addEventListener('load', r, { once: true }));
-    w = f.contentWindow; d = w.document; w.confirm = () => true; w.fetch = fake;
+    w = f.contentWindow; d = w.document; hookPay(); w.confirm = () => true; w.fetch = fake;
     await connect2();
     ok(own('露營') && bud().income === 12000 && store2.settings.income === 12000 && store2.tx.find(t => t.note === '帳篷').env === cId, '新裝置連線：家裡分配不變，新信封和帳一起帶過去');
 
@@ -564,7 +621,7 @@ async function run(w, d) {
     w.localStorage.setItem('envelope-budget', keepLocal);
     w.location.reload();
     await new Promise(r => f.addEventListener('load', r, { once: true }));
-    w = f.contentWindow; d = w.document;
+    w = f.contentWindow; d = w.document; hookPay();
 
     // 清空與復原
     w.confirm = () => true;

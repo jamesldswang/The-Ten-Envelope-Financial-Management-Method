@@ -125,35 +125,72 @@
     return null;
   }
 
+  // ---------- 怎麼付 ----------
+  // 支付名稱 → 找它的規則。信用卡要有「刷／用」或「卡」，或單獨說（「國泰醫院掛號」不是刷國泰）；現金、行動支付講到就算
+  const PAY_TAIL = '(?:刷卡|付款|支付|付的|刷的|付|刷)?', NOT_PAY = '(?!回饋|紅包|禮|股利|流|卡|手續費|費)';
+  function payRules(pays) {
+    const rx = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+    const rules = (pays || []).map(p => {
+      const name = p.name.trim(), brand = name.match(/^(line|google|apple)\s*pay$/i);
+      if (p.kind !== 'card') {
+        const alias = brand ? `${brand[1]}\\s*(?:pay|配|沛)` + (/line/i.test(name) ? '|賴\\s*(?:pay|配|沛)' : /google/i.test(name) ? '|谷歌\\s*(?:pay|支付)' : '') : rx(name);
+        return { id: p.id, len: name.length, re: `(?:用|刷|以)?\\s*(?:${alias})${NOT_PAY}\\s*${PAY_TAIL}` };
+      }
+      const core = rx(name.replace(/(信用卡|卡)$/, '') || name), card = '(?:銀行)?(?:信用卡|卡)(?!費|片|友|年費)';
+      return { id: p.id, len: name.length, re: `(?:刷|用|以)\\s*${core}\\s*(?:${card})?${PAY_TAIL}|${core}\\s*${card}${PAY_TAIL}|${core}(?:銀行)?(?:刷卡|付款|支付|刷的|刷)|(?<=(?:^|[，,、。；;\\n])\\s*(?:都|全部|通通)?)${core}(?=\\s*(?:$|[，,、。；;\\n]))` };
+    }).sort((a, b) => b.len - a.len);
+    // 只說「刷卡」：只有一張卡就是它，有好幾張就留著再問
+    const cards = (pays || []).filter(p => p.kind === 'card');
+    if (rules.length) rules.push({ id: cards.length === 1 ? cards[0].id : '', re: '(?:刷|用)\\s*信用卡(?:付款|支付|付|刷)?|信用卡(?:付款|支付|付)|刷卡' });
+    return rules.map(r => ({ id: r.id, re: new RegExp(r.re, 'gi') }));
+  }
+
+  // pays：[{ id, name, kind }]，有給才認怎麼付；每筆的 pay 是 id，沒講是空的
+  //   「晚餐三百刷玉山」只算那一筆；單獨說「現金」：前面還沒講的都算，前面都講過了就套用到後面
   // today：'YYYY-MM-DD'。沒講日期的 date 是 null；講了日期，後面的幾筆都跟著，直到講了別的日期
-  function parse(text, today) {
+  function parse(text, today, pays) {
     // 日期和含數字的名稱先換成代號（Unicode 私用區），免得裡面的數字被當成金額
     const tokens = [];
     const token = v => String.fromCharCode(0xE000 + tokens.push(v) - 1);
-    const s = String(text || '')
+    let s = String(text || '')
       .replace(/[\uE000-\uF8FF]/g, '')
       .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
-      .replace(/[﹐﹑﹒﹔﹕﹖﹗]/g, c => SMALL_PUNCT[c])
+      .replace(/[﹐﹑﹒﹔﹕﹖﹗]/g, c => SMALL_PUNCT[c]);
+    for (const r of payRules(pays)) s = s.replace(r.re, () => token({ pay: r.id }));
+    s = s
       .replace(/(\d),(?=\d{3}(?!\d))/g, '$1')
       .replace(DATE, (all, rel, mon, day) => { const date = dateOf(rel, mon, day, today); return date ? token({ date }) : all; })
       .replace(KEEP, all => token({ text: all }))
       .replace(/([A-Za-z])\s+(?=[A-Za-z])/g, (_, a) => a + token({ text: ' ' })); // Uber Eats 的空白要留著
     const restore = x => x.replace(/[\uE000-\uF8FF]/g, c => tokens[c.charCodeAt(0) - 0xE000].text || '');
 
+    const payIn = x => { const c = [...x].find(c => (tokens[c.charCodeAt(0) - 0xE000] || {}).pay !== undefined); return c ? tokens[c.charCodeAt(0) - 0xE000].pay : undefined; };
+    const noPay = x => x.replace(/[\uE000-\uF8FF]/g, c => tokens[c.charCodeAt(0) - 0xE000].pay !== undefined ? '' : c);
+    const payOnly = x => payIn(x) !== undefined && !noPay(x).replace(/都是|都|全部|通通|是|用|的/g, '');
+    // 沒有斷句的「晚餐三百刷玉山停車五十現金」：切開後跑到下一筆開頭的，還給前一筆
+    const payBack = list => { for (let i = 1; i < list.length; i++) if (payIn(list[i - 1]) === undefined && payIn(list[i][0]) !== undefined) { list[i - 1] += list[i][0]; list[i] = list[i].slice(1); } return list; };
+
     const items = [];
-    let date = null;
+    let date = null, carry = '';
     // 硬分隔：下一個、第二筆、然後、換行、句號；軟分隔：逗號（「花椰菜，三朵，一百」要合併回去）
     for (const chunk of s.split(/下一[個个筆笔項项樣样]|第\s*[一二三四五六七八九十\d]+\s*[筆笔個个項项]|然後|還有|再來|接著|另外|\n|。|\.(?!\d)/)) {
       const merged = [];
       for (const p of chunk.split(/[，,、；;]/).map(normalize).filter(Boolean)) {
         const prev = merged.length ? parseItem(merged[merged.length - 1]) : null;
+        if (payOnly(p) && (!prev || prev.amount !== null || payOnly(merged[merged.length - 1]))) { merged.push(p); continue; }
+        if (merged.length && payOnly(merged[merged.length - 1])) { merged.push(p); continue; }
         if (merged.length && (!prev || prev.amount === null || !hasNameText(p))) merged[merged.length - 1] += p;
         else merged.push(p);
       }
-      for (const raw of merged.flatMap(splitRun)) {
-        const body = raw.replace(/[\uE000-\uF8FF]/g, c => { const t = tokens[c.charCodeAt(0) - 0xE000]; if (!t.date) return c; date = t.date; return ''; });
+      for (const raw of merged.flatMap(x => payBack(splitRun(x)))) {
+        if (payOnly(raw)) {
+          const unset = items.filter(x => !x.pay && !x.income);
+          if (unset.length) unset.forEach(x => { x.pay = payIn(raw); }); else carry = payIn(raw);
+          continue;
+        }
+        const body = noPay(raw).replace(/[\uE000-\uF8FF]/g, c => { const t = tokens[c.charCodeAt(0) - 0xE000]; if (!t.date) return c; date = t.date; return ''; });
         const it = parseItem(body);
-        if (it) items.push({ ...it, name: restore(it.name).trim(), date, raw: restore(raw) });
+        if (it) items.push({ ...it, name: restore(it.name).trim(), date, raw: restore(raw), pay: it.income ? '' : payIn(raw) || carry });
       }
     }
     return items;

@@ -21,7 +21,7 @@ const ss=mk(),a=st0();N.applyOps_(a,[tx('old')]);N.writeState_(ss,a);delete ss.g
 let r=N.readState_(ss);assert.equal(r.tx.length,1);assert.equal(r.tx[0].by,'');
 N.applyOps_(r,[tx('new','爸爸')]);N.writeState_(ss,r);r=N.readState_(ss);
 assert.deepEqual(r.tx.map(t=>[t.id,t.by,t.amount,t.env]),[['old','',7,'e1'],['new','爸爸',7,'e1']]);
-const g=ss.getSheetByName(Y).g;assert.equal(g['3,6'],'記帳人');assert.equal(g['3,7'],undefined);assert.equal(g['3,8'],'收入');assert.equal(g['3,21'],'全年');
+const g=ss.getSheetByName(Y).g;assert.equal(g['3,6'],'記帳人');assert.equal(g['3,7'],'支付');assert.equal(g['3,8'],'收入');assert.equal(g['3,21'],'全年');
 // 每月總表：標籤在 H 欄，1~12 月在 I~T；本月花費公式指到同一欄的標籤和 D 欄金額
 const mc=8+ +ym.slice(5),L=String.fromCharCode(64+mc),labels=Object.keys(g).filter(k=>k.endsWith(',8')&&g[k]==='信封1').map(k=>+k.split(',')[0]).sort((x,y)=>x-y);
 assert.equal(labels.length,3); // 預算、花費、剩餘
@@ -62,5 +62,21 @@ r=N.readState_(ss);const m=r.tx.find(t=>t.note==='手動');assert(m.by==='媽媽
   const before=JSON.stringify(g),del=[{op:'del',id:'a'}];
   const no=H({key:'pw',ops:del});assert(!no.ok&&/舊版/.test(no.error));assert.equal(JSON.stringify(s.getSheetByName(Y).g),before);
   const yes=H({key:'pw',ops:del,envs:true});assert(yes.ok&&yes.envs&&yes.state.tx.length===1);
+}
+// 支付方式：G 欄寫名稱、讀回 id；舊版 App 沒送 pay 時保留；信用卡扣款跨月跨年
+{
+  const s=mk(),a=st0(),y=+Y,T=(id,date,pay,amount)=>({op:'put',tx:{id,date,note:id,env:'e1',amount,by:'爸爸',pay}});
+  const pays=[{id:'ya',name:'玉山',kind:'card',close:15,due:5,at:5},{id:'yb',name:'國泰',kind:'card',close:5,due:20,at:5},{id:'p2',name:'LINE Pay',kind:'wallet',link:'ya',at:5}];
+  N.applyOps_(a,[{op:'pays',pays},T('a',`${y-1}-12-10`,'ya',100),T('b',`${y-1}-12-16`,'ya',20),T('c',`${y}-01-15`,'p2',3),T('d',`${y}-01-05`,'yb',4000),T('e',`${y}-01-06`,'yb',50000),T('f',`${y}-01-07`,'p1',9),T('h',`${y}-01-08`,'',9)]);
+  a.months[`${y}-01`]={income:0,incomes:[],alloc:{}};N.writeState_(s,a);
+  const g=s.getSheetByName(Y).g,row=n=>Object.keys(g).filter(k=>k.endsWith(',8')&&g[k]===n).map(k=>+k.split(',')[0]).sort((p,q)=>p-q);
+  const h=row('信用卡扣款（同步時更新）')[0],at=(n,m)=>g[[row(n).find(r=>r>h),8+m]];
+  assert.deepEqual([at('玉山',1),at('玉山',2),at('玉山',3)],[100,23,0]);assert.deepEqual([at('國泰',1),at('國泰',2)],[4000,50000]);
+  const p1=row('現金')[0];assert(g[[p1,9]].startsWith(`=SUMIFS($D$4:$D,$G$4:$G,$H${p1},$C$4:$C,"<>"`));assert.equal(row('（沒選支付）').length,1);assert.equal(row('轉帳').length,0);
+  let b=N.readState_(s);assert.deepEqual(Object.fromEntries(b.tx.map(t=>[t.id,t.pay])),{a:'ya',b:'ya',c:'p2',d:'yb',e:'yb',f:'p1',h:''});assert.equal(b.pays.length,3);
+  N.applyOps_(b,[{op:'put',tx:{id:'c',date:`${y}-01-15`,note:'改',env:'e1',amount:3,by:'爸爸'}},{op:'pays',pays:[{...pays[0],name:'舊名',at:1},{...pays[1],name:'國泰世華',at:9}]}]);
+  assert.equal(b.tx.find(t=>t.id==='c').pay,'p2');N.writeState_(s,b);
+  const g2=s.getSheetByName(Y).g,r0=Object.keys(g2).find(k=>k.endsWith(',5')&&g2[k]==='d').split(',')[0];
+  assert.equal(g2[[r0,7]],'國泰世華');g2[[r0,7]]='沒這種';b=N.readState_(s);assert.equal(b.tx.find(t=>t.id==='d').pay,'');N.writeState_(s,b);assert.equal(s.getSheetByName(Y).g[[r0,7]],'沒這種'); // 看不懂的原文留著
 }
 console.log('GS OK');

@@ -112,6 +112,23 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .rank b { font-variant-numeric: tabular-nums; }
 .rbar { height: 6px; }
 .rbar i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--ok); }
+/* 支付方式 */
+.pays { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; border-radius: 14px; }
+.pays b { margin-right: 2px; }
+.pays button { padding: 5px 12px; font-size: 14px; }
+.pays button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
+.pays.need { outline: 2px solid var(--danger); outline-offset: 6px; }
+.linkish { border: none !important; background: none; padding: 0; color: var(--accent); text-decoration: underline; font-size: 14px; }
+.payrow { padding: 8px 0; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+.payrow button { padding: 4px 10px; font-size: 12px; }
+.payrow input[type=number] { width: 64px; padding: 4px 8px; text-align: center; }
+.payrow select { padding: 4px 8px; }
+.cardbill { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.cardbill summary { cursor: pointer; padding: 6px 0; list-style: none; }
+.cardbill summary::-webkit-details-marker { display: none; }
+.cardbill summary .row { flex-wrap: nowrap; }
+.cardbill summary .row::before { content: "▸"; color: var(--muted); }
+.cardbill details[open] summary .row::before { content: "▾"; }
 /* 滑鼠移到信封上：浮出本月每一筆（只在有滑鼠的裝置；手機用點的展開） */
 .env .tip { display: none; position: absolute; z-index: 8; right: 0; top: calc(100% - 4px); min-width: 260px; max-width: 360px;
   background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; box-shadow: 0 8px 24px rgba(60,30,10,.25); font-size: 14px; }
@@ -137,7 +154,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 #vText { width: 100%; resize: vertical; margin-bottom: 8px; }
 #vMic.on { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
 .vrow { border-top: 1px solid var(--line); padding: 10px 0; display: grid; gap: 8px; }
-.vrow.skip .row:first-child { opacity: .5; }
+.vrow.skip .row:first-child { opacity: .5; } .vrow select { min-width: 40%; }
 .vrow .need { border-color: var(--danger); }
 .txs .chip-env { font-size: 12px; color: var(--muted); background: var(--accent-soft); border-radius: 999px; padding: 0 8px; white-space: nowrap; }
 details.adv > summary { cursor: pointer; font-weight: 700; color: var(--muted); }
@@ -150,6 +167,9 @@ details.adv[open] > summary { margin-bottom: 10px; color: var(--accent); }
 #bIncomes .income { margin-bottom: 8px; flex-wrap: nowrap; }
 #bIncomes .income button { padding: 6px 10px; }
 #bSetupTable td { padding: 4px; }
+#bSetupTable td.num { white-space: nowrap; }
+#bSetupTable .pct input { width: 58px; text-align: right; margin-right: 2px; -moz-appearance: textfield; appearance: textfield; }
+#bSetupTable .pct input::-webkit-inner-spin-button { display: none; }
 nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; display: flex; background: var(--card); padding-left: max(0px, calc(50% - 380px)); padding-right: max(0px, calc(50% - 380px));
   border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
 nav button { flex: 1; border: none; border-radius: 0; background: none; padding: 12px 0; color: var(--muted); font-size: 14px; }
@@ -184,20 +204,22 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
         <button id="vToggle">🎤 用說的</button>
       </div>
       <div id="vBox" hidden>
-        <textarea id="vText" rows="3" placeholder="例如：昨天晚餐三百，加油一千二，停車五十" aria-label="說的內容"></textarea>
+        <textarea id="vText" rows="3" placeholder="例如：昨天晚餐三百刷玉山，停車五十現金" aria-label="說的內容"></textarea>
         <div class="row">
           <button id="vMic">🎤 開始說</button>
           <span id="vStatus" class="grow muted" role="status"></span>
           <button id="vClear">清除</button>
         </div>
-        <p class="muted" style="margin:8px 0">一次可以說好幾筆，說「完成」就停止。也可以點文字框，用鍵盤的麥克風說或打字。麥克風需要網路，聲音由瀏覽器的語音服務（Google、Microsoft 等）辨識。</p>
+        <p class="muted" style="margin:8px 0">一次可以說好幾筆，也可以說怎麼付（例如「晚餐三百刷玉山」），說「完成」就停止。也可以點文字框，用鍵盤的麥克風說或打字。麥克風需要網路，聲音由瀏覽器的語音服務（Google、Microsoft 等）辨識。</p>
         <div id="vRows"></div>
+        <div id="vPay" hidden><p id="vPayAsk" class="warnline" style="margin:8px 0 4px"></p><div id="vPayChips" class="pays" role="group" aria-label="還沒說的怎麼付"></div></div>
         <div class="row" style="margin-top:8px">
           <span id="vSum" class="grow muted"></span>
           <button class="primary" id="vAdd">記帳</button>
         </div>
       </div>
       <div id="oneBox">
+      <div id="bPay" class="pays" role="group" aria-label="怎麼付"></div>
       <div class="row">
         <input id="bNote" class="grow" list="itemOptions" placeholder="品項（例如 便當、加油）" aria-label="品項" autocomplete="off">
         <input id="bAmt" type="number" inputmode="numeric" min="0" step="any" placeholder="金額" style="width:110px">
@@ -216,6 +238,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
       <button id="bMe"></button>
     </div>
     <div class="card" id="bEnvs"></div>
+    <div class="card" id="bCards" hidden></div>
     <div class="card" id="bTxs"></div>
     <div class="card" id="bReview" hidden></div>
   </section>
@@ -229,7 +252,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
     </div>
     <div class="card">
       <h2 id="setupTitle">收入與信封分配</h2>
-      <p class="muted" style="margin-top:0">發薪日先把收入分進信封，每個信封專款專用、花完就停。內建 10 個，不夠可以自己新增。名稱和金額都能改，改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
+      <p class="muted" style="margin-top:0">發薪日先把收入分進信封，每個信封專款專用、花完就停。內建 10 個，不夠可以自己新增。名稱、金額、比例都能改（比例是佔收入的幾 %，填一個另一個會自動算），改完套用到這個月和之後的月份（已過的月份保留當時的預算）。</p>
       <div class="row" style="margin-bottom:6px">
         <b class="grow">每月可用收入</b>
         <span>合計 <b id="bIncomeTotal">$0</b></span>
@@ -271,6 +294,17 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
       <p class="muted" style="margin-top:0">和家人共用時，填上名字就看得出每一筆是誰記的。每台填一次，之後在這台記的帳會自動標上；以前的紀錄不會變。</p>
       <div class="row"><input id="meName" class="grow" maxlength="12" placeholder="例如 爸爸、媽媽" aria-label="我的名字" autocomplete="off">
         <button class="primary" id="meSave">儲存</button></div>
+    </div>
+    <div class="card">
+      <h2>支付方式</h2>
+      <p class="muted" style="margin-top:0">記帳時會先問怎麼付。信用卡填上結帳日和扣款日，記帳頁就會顯示每張卡下次要扣多少；LINE Pay 這類綁信用卡的，選好扣哪張卡，就會算進那張卡。改了就自動儲存，家人的裝置也會同步。</p>
+      <div id="payList"></div>
+      <div class="row" style="margin-top:10px">
+        <input id="payNew" style="flex:1 1 100%" maxlength="12" placeholder="新增（例如 玉山、國泰、悠遊卡）" aria-label="新支付方式名稱" autocomplete="off">
+        <select id="payKind" aria-label="類型"><option value="card">信用卡</option><option value="wallet">行動支付</option><option value="cash">現金、其他</option></select>
+        <button id="payAdd">＋ 新增</button>
+      </div>
+      <p id="payHidden" class="muted" style="margin:8px 0 0"></p>
     </div>
     <div class="card">
       <h2>Google 試算表同步</h2>
@@ -335,6 +369,7 @@ nav button[aria-current="page"] { color: var(--accent); font-weight: 700; box-sh
 
 <div class="toast" id="toast" role="status"><span id="toastMsg"></span><span id="toastSync" hidden></span><button id="toastUndo" hidden>復原</button></div>
 
+<script src="pay.js"></script>
 <script src="voice.js"></script>
 <script src="app.js"></script>
 </body>

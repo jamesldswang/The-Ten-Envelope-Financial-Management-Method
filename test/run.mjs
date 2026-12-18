@@ -50,6 +50,6 @@ async function smoke() {
   return { out: (text || 'FAIL 逾時').split('\n').filter(l => !l.startsWith('PASS')).join('\n') + `（通過 ${pass} 項）`, ok: /SMOKE OK/.test(text) };
 }
 
-const all = await Promise.all([runNode('voice.test.js'), runNode('apps-script.test.js'), smoke()]);
+const all = await Promise.all([runNode('voice.test.js'), runNode('pay.test.js'), runNode('apps-script.test.js'), smoke()]);
 all.forEach(r => console.log(r.out));
 process.exit(all.every(r => r.ok) ? 0 : 1);

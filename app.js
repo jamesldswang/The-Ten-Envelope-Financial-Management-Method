@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.13.0';
+  const VERSION = '0.14.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -54,7 +54,7 @@
 
   // ---------- 資料 ----------
   // { income, incomes: [{ name, amount }], envelopes: [{ id, name, amount, type, hidden }], months: { 'YYYY-MM': { income, incomes, alloc: { e1: 金額 } } },
-  //   tx: [{ id, date, env, amount, note, by }]（note 就是品項名稱，by 是記帳人，可能沒有）, items: { 品項: 信封 id }（記過的品項自動歸類） }
+  //   pays: 支付方式（格式見 pay.js），tx: [{ id, date, env, amount, note, by, pay }]（note 就是品項名稱，by 是記帳人，可能沒有）, items: { 品項: 信封 id }（記過的品項自動歸類） }
   // income 是 incomes 的加總；舊資料只有 income 時當成一筆「收入」
   function normIncomes(list, income) {
     const a = Array.isArray(list) ? list.map(x => ({ name: String((x && x.name) || '').trim(), amount: +(x && x.amount) || 0 })).filter(x => x.amount > 0) : [];
@@ -72,6 +72,7 @@
       incomes,
       envelopes,
       months,
+      pays: EnvelopePay.normPays(b.pays),
       tx: Array.isArray(b.tx) ? b.tx : [],
       items: b.items && typeof b.items === 'object' ? Object.fromEntries(Object.entries(b.items).filter(([, id]) => ids.includes(id))) : {},
       deleted: Array.isArray(b.deleted) ? b.deleted.filter(x => typeof x === 'string') : [], // 刪掉的紀錄 id（合併匯入時不會從另一台又冒出來）
@@ -134,6 +135,88 @@
   }
   $('#bMe').addEventListener('click', () => { showPage('pageSet'); $('#meName').focus(); });
 
+  // ---------- 支付方式 ----------
+  const payOf = id => data.pays.find(p => p.id === id);
+  const shownPays = () => data.pays.filter(p => !p.hidden);
+  const payTag = t => payOf(t.pay) ? `<span class="muted">・${esc(payOf(t.pay).name)}</span>` : '';
+  let payPick = '', paySig = ''; // payPick：記一筆選的支付，每次記完清掉，下一筆再問
+  const payChips = on => shownPays().map(p => `<button type="button" data-pay="${p.id}" aria-pressed="${p.id === on}">${esc(p.name)}</button>`).join('');
+  function renderPays() {
+    if (!shownPays().some(p => p.id === payPick)) payPick = '';
+    $('#bPay').innerHTML = '<b>怎麼付？</b>' + payChips(payPick) + (shownPays().some(p => p.kind === 'card') ? '' : '<button type="button" class="linkish" data-paynew>＋ 加信用卡</button>');
+    $('#vPayChips').innerHTML = payChips('');
+    renderCards();
+    const sig = JSON.stringify(data.pays);
+    if (sig === paySig) return; // 設定頁正在改的欄位不要重畫
+    paySig = sig;
+    const cards = shownPays().filter(p => p.kind === 'card');
+    $('#payList').innerHTML = shownPays().map(p => `<div class="payrow" data-id="${p.id}"><div class="row"><input data-p="name" class="grow" maxlength="12" value="${esc(p.name)}" aria-label="支付名稱"><button data-phide aria-label="隱藏 ${esc(p.name)}">✕</button></div>` +
+      (p.kind === 'card' ? `<div class="row muted">每月 <input data-p="close" type="number" inputmode="numeric" min="1" max="31" value="${p.close || ''}" aria-label="${esc(p.name)} 結帳日"> 日結帳，<input data-p="due" type="number" inputmode="numeric" min="1" max="31" value="${p.due || ''}" aria-label="${esc(p.name)} 扣款日"> 日扣款</div>`
+        : p.kind === 'wallet' ? `<div class="row muted">扣哪張卡 <select data-p="link" class="grow" aria-label="${esc(p.name)} 扣哪張卡"><option value="">不算進信用卡</option>${cards.map(c => `<option value="${c.id}"${c.id === p.link ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>` : '') + '</div>').join('');
+    const hid = data.pays.filter(p => p.hidden);
+    $('#payHidden').innerHTML = hid.length ? '已隱藏：' + hid.map(p => `<span class="chip">${esc(p.name)}<button data-pshow="${p.id}">恢復</button></span>`).join('') : '';
+  }
+  // 信用卡：還沒扣款的每一期
+  const md = s => `${+s.slice(5, 7)}/${+s.slice(8)}`, openBills = new Set();
+  function renderCards() {
+    const cards = data.pays.filter(p => p.kind === 'card' && (!p.hidden || data.tx.some(t => t.pay === p.id)));
+    const list = cards.map(c => ({ c, bills: EnvelopePay.bills(c, data.pays, data.tx, today()).filter(b => b.open || b.sum) }));
+    $('#bCards').hidden = !cards.length;
+    const owe = list.reduce((s, x) => s + x.bills.reduce((a, b) => a + b.sum, 0), 0);
+    $('#bCards').innerHTML = `<h2>信用卡 <span class="muted" style="font-weight:normal">刷了還沒扣 ${money(owe)}</span></h2>` + list.map(({ c, bills }) => `<div class="cardbill"><b>${esc(c.name)}</b>` +
+      (!c.close || !c.due ? ' <button class="linkish" data-payset>先填結帳日和扣款日</button>' : bills.map(b => {
+        const k = c.id + b.end, tx = b.tx.slice().sort((x, y) => y.date.localeCompare(x.date));
+        return `<details data-bill="${k}"${openBills.has(k) ? ' open' : ''}><summary><span class="row"><span class="grow">${md(b.due)} 扣款 <span class="muted">${b.open ? '還在累積' : '已結帳'}，${md(b.start)}–${md(b.end)}</span></span><b>${money(b.sum)}</b></span></summary>
+          <ul class="txs">${tx.length ? tx.map(t => `<li><span class="muted">${md(t.date)}</span><span class="grow">${esc(t.note || '（沒填品項）')}${t.pay === c.id ? '' : payTag(t)}</span>${byTag(t)}<span>${money(t.amount)}</span></li>`).join('') : '<li class="muted">這期還沒有刷卡</li>'}</ul></details>`;
+      }).join('')) + '</div>').join('') + '<p class="muted" style="margin:8px 0 0;font-size:13px">刷卡當天已經算進信封，扣款時不用再記。實際金額以帳單為準。</p>';
+  }
+  $('#bCards').addEventListener('toggle', e => { const k = e.target.dataset.bill; if (k) openBills[e.target.open ? 'add' : 'delete'](k); }, true);
+  const goPays = () => { showPage('pageSet'); $('#payNew').scrollIntoView({ block: 'center' }); $('#payKind').value = 'card'; $('#payNew').focus(); };
+  $('#bCards').addEventListener('click', e => { if (e.target.closest('[data-payset]')) { showPage('pageSet'); const i = $('#payList [data-p=close]'); i.scrollIntoView({ block: 'center' }); i.focus(); } });
+  $('#bPay').addEventListener('click', e => {
+    if (e.target.closest('[data-paynew]')) { goPays(); return; }
+    const b = e.target.closest('[data-pay]');
+    if (!b) return;
+    payPick = b.dataset.pay;
+    $('#bPay').classList.remove('need');
+    $('#bPay').querySelectorAll('[data-pay]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  });
+  const payTaken = (name, id) => data.pays.find(p => p.id !== id && itemKey(p.name) === itemKey(name)); // 試算表用名稱認，不能同名
+  function editPay(id, msg, change, keep) {
+    withUndo(msg, () => {
+      data.pays = EnvelopePay.mergePays(data.pays, [{ ...payOf(id), ...change, at: Date.now() }]);
+      if (keep) paySig = JSON.stringify(data.pays);
+    });
+  }
+  $('#payList').addEventListener('change', e => {
+    const f = e.target.dataset.p, p = payOf(e.target.closest('.payrow').dataset.id);
+    let v = e.target.value.trim();
+    if (f === 'name') {
+      if (!v || payTaken(v, p.id)) { toast(v ? `已經有「${payTaken(v, p.id).name}」了` : '名稱不能空白'); e.target.value = p.name; return; }
+    } else if (f !== 'link') {
+      v = +v;
+      if (!(Number.isInteger(v) && v >= 1 && v <= 31)) { toast('請填 1 到 31'); e.target.value = p[f] || ''; return; }
+    }
+    editPay(p.id, `已更新「${f === 'name' ? v : p.name}」`, { [f]: v }, f !== 'name' || p.kind !== 'card');
+  });
+  $('#payList').addEventListener('click', e => {
+    if (!e.target.closest('[data-phide]')) return;
+    const p = payOf(e.target.closest('.payrow').dataset.id);
+    if (shownPays().length < 2) { toast('至少要留一種支付方式'); return; }
+    editPay(p.id, `已隱藏「${p.name}」，以前的帳會留著`, { hidden: true });
+  });
+  $('#payHidden').addEventListener('click', e => { const b = e.target.closest('[data-pshow]'); if (b) editPay(b.dataset.pshow, `已恢復「${payOf(b.dataset.pshow).name}」`, { hidden: false }); });
+  $('#payAdd').addEventListener('click', () => {
+    const name = $('#payNew').value.trim(), kind = $('#payKind').value, old = payTaken(name);
+    if (!name) { toast('先輸入名稱'); $('#payNew').focus(); return; }
+    if (old) { toast(old.hidden ? `「${old.name}」已隱藏，按「恢復」就好` : `已經有「${old.name}」了`); return; }
+    const id = 'y' + uid();
+    withUndo(`已新增「${name}」` + (kind === 'card' ? '，請填結帳日和扣款日' : ''), () => { data.pays = EnvelopePay.mergePays(data.pays, [{ id, name, kind, at: Date.now() }]); });
+    $('#payNew').value = '';
+    const i = $(`#payList [data-id="${id}"] [data-p=close]`);
+    if (i) i.focus();
+  });
+
   // ---------- 提示 / 復原 ----------
   let toastTimer, undoFn = null;
   function toast(msg, undo) {
@@ -151,8 +234,10 @@
     fn();
     save();
     toast(msg, () => {
-      const at = data.setupAt, own = data.envelopes.filter(isCustom);
+      const at = data.setupAt, own = data.envelopes.filter(isCustom), pays = data.pays, now = Date.now();
       data = JSON.parse(before);
+      // 復原支付方式也算新的變更；剛新增的改成隱藏，不然同步又會帶回來
+      data.pays = EnvelopePay.normPays(pays.map(p => { const o = payOf(p.id); return !o ? { ...p, hidden: true, at: now } : stable(o) === stable(p) ? o : { ...o, at: now }; }));
       // 復原新增的信封：試算表可能已經有了，改成隱藏，不然同步又會帶回來
       if (syncCfg) data.envelopes = keepEnvs(data.envelopes, own.map(e => ({ ...e, hidden: true })));
       // 復原分配設定也算一次新的變更，不然試算表會認為它比較舊而不收
@@ -245,7 +330,7 @@
         <div class="top"><span class="grow"><b data-pie tabindex="0" role="button" aria-label="${esc(e.name)} 近 6 個月">${esc(e.name)}</b> <span class="muted" style="font-size:12px">${esc(envHint(e))}</span></span>
           <span class="money ${st}">${right}</span></div>
         <div class="bar ${st}"><i style="width:${pct}%"></i>${el > 0 && el < 1 && !isSave(e.id) && bud > 0 ? `<b style="left:${el * 100}%" title="本月已過 ${Math.round(el * 100)}%"></b>` : ''}</div>
-        ${txs ? `<ul class="txs">${txs.length ? txs.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '')}</span>${byTag(t)}<span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('') : '<li class="muted">這個月還沒有紀錄</li>'}</ul>` : ''}
+        ${txs ? `<ul class="txs">${txs.length ? txs.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '')}${payTag(t)}</span>${byTag(t)}<span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('') : '<li class="muted">這個月還沒有紀錄</li>'}</ul>` : ''}
       </div>`;
     }).join('');
 
@@ -253,7 +338,7 @@
     const all = monthStats(ym).tx.slice().sort((a, b) => b.date.localeCompare(a.date) || 0);
     const total = all.filter(t => !isSave(t.env)).reduce((s, t) => s + t.amount, 0);
     $('#bTxs').innerHTML = `<h2>本月明細 <span class="muted" style="font-weight:normal">${all.length} 筆，花費 ${money(total)}</span></h2>` +
-      (all.length ? `<ul class="txs">${all.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '（沒填品項）')}</span>${byTag(t)}<span class="chip-env">${esc(envName(t.env))}</span><span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('')}</ul>`
+      (all.length ? `<ul class="txs">${all.map(t => `<li><span class="muted">${t.date.slice(5).replace('-', '/')}</span><span class="grow">${esc(t.note || '（沒填品項）')}${payTag(t)}</span>${byTag(t)}<span class="chip-env">${esc(envName(t.env))}</span><span>${money(t.amount)}</span><button data-del="${t.id}" aria-label="刪除這筆">刪除</button></li>`).join('')}</ul>`
         : '<p class="muted" style="margin:0">這個月還沒有紀錄。</p>');
 
     renderReview();
@@ -312,6 +397,7 @@
     renderItems();
     renderSync();
     renderMe();
+    renderPays();
     renderPie();
     if (!setupDirty) renderSetup();
   }
@@ -353,13 +439,16 @@
   $('#bAdd').addEventListener('click', () => {
     const id = $('#bEnv').value, amt = parseFloat($('#bAmt').value), date = $('#bDate').value || today();
     if (!(amt > 0)) { toast('請輸入金額'); $('#bAmt').focus(); return; }
+    if (!payPick) { toast('先選怎麼付'); $('#bPay').classList.add('need'); $('#bPay').scrollIntoView({ block: 'center' }); $('#bPay [data-pay]').focus(); return; }
+    const pay = payPick;
+    payPick = '';
     const ym = date.slice(0, 7), name = envName(id);
     const { plan, spent } = monthStats(ym), after = spent[id] + amt, bud = plan.alloc[id] || 0;
     const msg = `${name} 記了 ${money(amt)}` + (!isSave(id) && after > bud ? `，超支 ${money(after - bud)}，這個月先停手` : '');
     const item = $('#bNote').value.trim();
     withUndo(msg, () => {
       pinMonth(ym);
-      data.tx.push({ id: uid(), date, env: id, amount: amt, note: item, ...(me ? { by: me } : {}) });
+      data.tx.push({ id: uid(), date, env: id, amount: amt, note: item, pay, ...(me ? { by: me } : {}) });
       if (item) data.items[item] = id; // 記住這個品項歸在哪個信封
     });
     $('#bAmt').value = ''; $('#bNote').value = ''; $('#bAuto').textContent = ''; envPicked = false;
@@ -372,18 +461,20 @@
   let vRows = [], vEdits = {}; // vEdits：使用者在清單改過的欄位，記在那一句話上，繼續說也不會被洗掉
   function vParse() {
     const seen = {};
-    vRows = EnvelopeVoice.parse($('#vText').value, today()).map(it => {
+    vRows = EnvelopeVoice.parse($('#vText').value, today(), shownPays()).map(it => {
       const n = seen[it.raw] = (seen[it.raw] || 0) + 1, key = it.raw + '#' + n;
       const env = it.income ? 'skip' : guessEnv(it.name) || '';
-      return { key, income: it.income, note: it.name, amount: it.amount, env, date: it.date || $('#bDate').value || today(), ...vEdits[key] };
+      return { key, income: it.income, note: it.name, amount: it.amount, env, pay: it.pay, date: it.date || $('#bDate').value || today(), ...vEdits[key] };
     });
     $('#vRows').innerHTML = vRows.map((r, i) => `<div class="vrow" data-i="${i}">
       <div class="row"><input data-f="note" class="grow" value="${esc(r.note)}" placeholder="品項" aria-label="第 ${i + 1} 筆品項">
         <input data-f="amount" type="number" inputmode="numeric" min="0" step="any" value="${r.amount ?? ''}" placeholder="金額" aria-label="第 ${i + 1} 筆金額" style="width:100px"></div>
       <div class="row"><select data-f="env" class="grow" aria-label="第 ${i + 1} 筆信封"><option value="">請選信封</option>${envOptions()}<option value="skip">不記這筆</option></select>
+        <select data-f="pay" class="grow" aria-label="第 ${i + 1} 筆怎麼付"><option value="">怎麼付？</option>${shownPays().map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
         <input data-f="date" type="date" value="${r.date}" aria-label="第 ${i + 1} 筆日期" style="width:140px"></div>
       ${r.income ? '<div class="muted">收入不會記進信封，請到「分配」加。真的要記就選一個信封。</div>' : ''}</div>`).join('');
     $('#vRows').querySelectorAll('[data-f=env]').forEach((s, i) => { s.value = vRows[i].env; if (!s.value) vRows[i].env = ''; });
+    $('#vRows').querySelectorAll('[data-f=pay]').forEach((s, i) => { s.value = vRows[i].pay; if (!s.value) vRows[i].pay = ''; });
     vSummary();
   }
   const vPicked = () => vRows.filter(r => r.env !== 'skip');
@@ -403,7 +494,11 @@
       el.classList.toggle('skip', r.env === 'skip');
       el.querySelector('[data-f=amount]').classList.toggle('need', r.env !== 'skip' && !(r.amount > 0));
       el.querySelector('[data-f=env]').classList.toggle('need', !r.env);
+      el.querySelector('[data-f=pay]').classList.toggle('need', r.env !== 'skip' && !r.pay);
     });
+    const ask = rows.filter(r => !r.pay).length;
+    $('#vPay').hidden = !ask;
+    $('#vPayAsk').textContent = `${ask === 1 && rows.length === 1 ? '這筆' : `還有 ${ask} 筆沒說`}怎麼付？點一個，或直接說「現金」`;
     box.className = 'grow ' + (overs.length ? 'warnline' : 'muted');
     box.textContent = rows.length ? `${rows.length} 筆，共 ${money(rows.reduce((s, r) => s + (r.amount || 0), 0))}` + (overs.length ? `；記完${overs.join('、')}` : '') : '';
     $('#vAdd').textContent = rows.length ? `記下 ${rows.length} 筆` : '記帳';
@@ -419,13 +514,19 @@
     vEdits[r.key] = { ...vEdits[r.key], [f]: r[f] };
     vSummary();
   });
+  $('#vPay').addEventListener('click', e => {
+    const b = e.target.closest('[data-pay]');
+    if (!b) return;
+    vPicked().filter(r => !r.pay).forEach(r => { vEdits[r.key] = { ...vEdits[r.key], pay: b.dataset.pay }; });
+    vParse();
+  });
   $('#vAdd').addEventListener('click', () => {
     const rows = vPicked();
     if (!rows.length) return;
-    const bad = vRows.findIndex(r => r.env !== 'skip' && (!(r.amount > 0) || !r.env));
+    const bad = vRows.findIndex(r => r.env !== 'skip' && (!(r.amount > 0) || !r.env || !r.pay));
     if (bad >= 0) {
-      const f = vRows[bad].amount > 0 ? 'env' : 'amount';
-      toast(`第 ${bad + 1} 筆還沒有${f === 'env' ? '選信封' : '金額'}`);
+      const f = !(vRows[bad].amount > 0) ? 'amount' : !vRows[bad].env ? 'env' : 'pay';
+      toast(`第 ${bad + 1} 筆還沒有${{ env: '選信封', amount: '金額', pay: '選怎麼付' }[f]}`);
       $(`#vRows [data-i="${bad}"] [data-f=${f}]`).focus();
       return;
     }
@@ -435,7 +536,7 @@
       rows.forEach(r => {
         const item = r.note.trim();
         pinMonth(r.date.slice(0, 7));
-        data.tx.push({ id: uid(), date: r.date, env: r.env, amount: r.amount, note: item, ...(me ? { by: me } : {}) });
+        data.tx.push({ id: uid(), date: r.date, env: r.env, amount: r.amount, note: item, pay: r.pay, ...(me ? { by: me } : {}) });
         if (item) data.items[item] = r.env;
       });
     });
@@ -600,6 +701,14 @@
       <div class="bsum" style="justify-content:flex-start;margin:4px 0 8px"><span>${goal} <b>${money(x.bud)}</b></span><span>${word} <b>${money(x.sp)}</b></span><span>${state}</span></div>` +
       (items.length ? `<ol class="rank">${items.map(g => `<li><div class="row"><span class="grow">${esc(g.name)}${g.n > 1 ? ` <span class="muted">${g.n} 筆</span>` : ''}</span><b>${money(g.v)}</b></div><div class="rbar"><i class="${save ? 'save' : ''}" style="width:${(Math.max(0, g.v) / top * 100).toFixed(1)}%"></i></div></li>`).join('')}</ol>` : '<p class="muted" style="margin:0">這個月沒有紀錄。</p>') };
   }
+  // 這個月用什麼付的（不含存錢）
+  function payRank(ym) {
+    const by = {};
+    monthStats(ym).tx.forEach(t => { if (!isSave(t.env)) { const k = payOf(t.pay) ? t.pay : ''; by[k] = (by[k] || 0) + t.amount; } });
+    const list = Object.entries(by).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    if (!list.some(([k]) => k)) return '';
+    return `<h2 style="margin-top:14px">怎麼付的</h2><ol class="rank">${list.map(([k, v]) => `<li><div class="row"><span class="grow">${k ? esc(payOf(k).name) : '沒選支付'}</span><b>${money(v)}</b></div><div class="rbar"><i style="width:${(v / list[0][1] * 100).toFixed(1)}%"></i></div></li>`).join('')}</ol>`;
+  }
   function monthPie(ym) {
     const { plan, spent } = monthStats(ym), ids = spendIds();
     const bud = ids.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = ids.reduce((s, id) => s + spent[id], 0);
@@ -624,7 +733,7 @@
     return { title: `${ymLabel(ym)}花費與預算`, html: `<div class="bsum"><span>預算 <b>${money(bud)}</b></span><span>花費 <b>${money(used)}</b></span><span>${used > bud ? `超支 <b style="color:var(--danger)">${money(used - bud)}</b>` : `剩 <b>${money(bud - used)}</b>`}</span></div>` +
       (parts.length ? pieSvg(parts, parts.map(p => `${p.name} 花 ${money(p.v)}，預算 ${money(p.bud)}`).join('、')) + '<p class="muted mkey" style="text-align:center"><b style="color:var(--danger)">紅圈是預算</b>：沒碰到是還有剩，超出去是超支。<br>% 是用掉幾成，塊越寬表示預算越多。</p>' : '<p class="muted">這個月還沒有分配預算，先到「分配」設定。</p>') +
       (used ? '' : '<p class="muted">這個月還沒有花費。</p>') +
-      `<h2 style="margin-top:12px">花費 / 預算</h2>${spends.map(row).join('')}<h2 style="margin-top:14px">已存 / 目標 <span class="muted" style="font-weight:normal;font-size:13px">合計 ${money(saved)}，不算花費</span></h2>${saves.map(row).join('')}` };
+      `<h2 style="margin-top:12px">花費 / 預算</h2>${spends.map(row).join('')}<h2 style="margin-top:14px">已存 / 目標 <span class="muted" style="font-weight:normal;font-size:13px">合計 ${money(saved)}，不算花費</span></h2>${saves.map(row).join('')}${payRank(ym)}` };
   }
   function renderPie() {
     if (!pieOf) return;
@@ -675,7 +784,7 @@
   let draftEnvs = []; // 分配頁正在編輯的信封，按「儲存」才寫進 data
   const envRow = (e, amount) => `<tr data-row="${e.id}"><td><input data-name="${e.id}" value="${esc(e.name)}" aria-label="信封名稱">${e.type === 'save' ? '<span class="muted">存錢，不算花費</span>' : ''}</td>
         <td><input data-amt="${e.id}" type="number" inputmode="numeric" min="0" step="any" value="${amount || ''}" aria-label="${esc(e.name)} 金額" style="text-align:right"></td>
-        <td class="num"><span data-pct="${e.id}"></span>${isCustom(e) ? `<button data-edel="${e.id}" aria-label="隱藏 ${esc(e.name)}">✕</button>` : ''}</td></tr>`;
+        <td class="num"><span class="pct"><input data-pct="${e.id}" type="number" inputmode="decimal" min="0" max="100" step="any" aria-label="${esc(e.name)} 佔收入幾 %">%</span>${isCustom(e) ? `<button data-edel="${e.id}" aria-label="隱藏 ${esc(e.name)}">✕</button>` : ''}</td></tr>`;
   function renderHidden() {
     const list = draftEnvs.filter(e => e.hidden);
     $('#envHidden').innerHTML = list.length ? '已隱藏：' + list.map(e => `<span class="chip">${esc(e.name)}<button data-eshow="${e.id}">恢復</button></span>`).join('') : '';
@@ -721,18 +830,26 @@
     const alloc = Object.fromEntries(draftEnvs.filter(e => !e.hidden).map(e => [e.id, parseFloat($(`[data-amt="${e.id}"]`).value) || 0]));
     return { income, incomes, alloc };
   }
-  function updateAllocMsg() {
+  const pct1 = (v, income) => Math.round(v / income * 1000) / 10; // 最多一位小數
+  function updateAllocMsg(typing) { // typing：正在打的比例欄，不要蓋掉
     const { income, alloc } = setupValues(), total = Object.values(alloc).reduce((a, b) => a + b, 0);
-    Object.keys(alloc).forEach(id => { $(`[data-pct="${id}"]`).textContent = income ? Math.round(alloc[id] / income * 100) + '%' : ''; });
+    Object.keys(alloc).forEach(id => { const i = $(`[data-pct="${id}"]`); i.disabled = !income; if (i !== typing) i.value = income ? pct1(alloc[id], income) : ''; });
     $('#bIncomeTotal').textContent = money(income);
     const m = $('#bAllocMsg');
     m.className = 'muted';
     if (!income) m.textContent = `已分配 ${money(total)}`;
-    else if (total > income) { m.className = 'warnline'; m.textContent = `分配 ${money(total)}，超出收入 ${money(total - income)}`; }
-    else if (total < income) m.textContent = `已分配 ${money(total)}，還有 ${money(income - total)} 沒分配`;
+    else if (total > income) { m.className = 'warnline'; m.textContent = `分配 ${money(total)}，超出收入 ${money(total - income)}（${pct1(total - income, income)}%）`; }
+    else if (total < income) m.textContent = `已分配 ${money(total)}，還有 ${money(income - total)}（${pct1(income - total, income)}%）沒分配`;
     else m.textContent = `剛好分完 ${money(total)} 👍`;
   }
-  $('#pageSetup').addEventListener('input', () => { setupDirty = true; updateAllocMsg(); });
+  $('#pageSetup').addEventListener('input', e => {
+    setupDirty = true;
+    const id = e.target.dataset.pct;
+    // 填比例 → 換算成金額（存的是金額）
+    if (id) $(`[data-amt="${id}"]`).value = Math.round(setupValues().income * Math.max(0, parseFloat(e.target.value) || 0) / 100) || '';
+    updateAllocMsg(id ? e.target : null);
+  });
+  $('#pageSetup').addEventListener('change', e => { if (e.target.dataset.pct) updateAllocMsg(); });
   $('#bAddIncome').addEventListener('click', () => {
     setupDirty = true;
     addIncomeRow('', '').querySelector('[data-iname]').focus();
@@ -899,6 +1016,7 @@
       out.months[k] = JSON.parse(JSON.stringify(a && b ? (useInc ? b : a) : a || b));
     }
     out.items = { ...local.items, ...inc.items };
+    out.pays = EnvelopePay.mergePays(local.pays, inc.pays);
     return { out, added, removed, useInc };
   }
   let importMode = 'merge';
@@ -955,10 +1073,10 @@
   // 手機和電腦都讀寫同一份試算表。做法：base 是上次同步後試算表的狀態，把目前資料和 base 比對出變更（新增、修改、刪除、設定），
   // 送給 Apps Script 套用後，拿回試算表的最新完整狀態。記帳、刪除、復原、匯入都不用個別處理；沒網路時變更留著，連上再補傳。
   const SYNC_KEY = 'envelope-budget-sync', BASE_KEY = 'envelope-budget-base'; // 網址和密碼只存在這台，不會進備份檔
-  const EMPTY_STATE = () => ({ settings: null, months: {}, items: {}, tx: [] });
+  const EMPTY_STATE = () => ({ settings: null, months: {}, items: {}, pays: EnvelopePay.normPays(), tx: [] });
   const clone = o => JSON.parse(JSON.stringify(o));
   const stable = o => JSON.stringify(o, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort().reduce((a, x) => (a[x] = v[x], a), {}) : v);
-  const canonTx = t => ({ id: String(t.id), date: String(t.date || ''), note: String(t.note || ''), env: String(t.env || ''), amount: +t.amount || 0, by: String(t.by || '') });
+  const canonTx = t => ({ id: String(t.id), date: String(t.date || ''), note: String(t.note || ''), env: String(t.env || ''), amount: +t.amount || 0, by: String(t.by || ''), pay: String(t.pay || '') });
   const canonSettings = s => s ? {
     income: +s.income || 0,
     incomes: (s.incomes || []).map(x => ({ name: String(x.name || ''), amount: +x.amount || 0 })),
@@ -966,20 +1084,24 @@
     setupAt: +s.setupAt || 0,
   } : null;
   // people：試算表的程式支不支援記帳人（舊版 apps-script.gs 會把 by 丟掉）
+  // payOk：試算表的程式支不支援支付方式（v0.14.0 起）
   // envs：試算表的程式認不認得自己新增的信封（v0.10.0 起）
-  const canonState = S => ({ people: !!(S && S.people), envs: !!(S && S.envs), settings: canonSettings(S && S.settings), months: (S && S.months) || {}, items: (S && S.items) || {}, tx: ((S && S.tx) || []).map(canonTx) });
-  const toShape = d => canonState({ settings: d, months: d.months, items: d.items, tx: d.tx });
+  const canonState = S => ({ people: !!(S && S.people), envs: !!(S && S.envs), payOk: !!(S && S.payOk), pays: EnvelopePay.normPays(S && S.pays), settings: canonSettings(S && S.settings), months: (S && S.months) || {}, items: (S && S.items) || {}, tx: ((S && S.tx) || []).map(canonTx) });
+  const toShape = d => canonState({ settings: d, months: d.months, items: d.items, pays: d.pays, tx: d.tx });
   // 試算表的狀態 → App 的資料；在試算表補記、信封名稱對不上的，用品項自動歸類（之後同步會把歸好的信封寫回去）
   const fromShape = S => {
     const envs = normEnvs(S.settings && S.settings.envelopes);
     return normBudget({
-      ...(S.settings || {}), months: clone(S.months), items: clone(S.items),
+      ...(S.settings || {}), months: clone(S.months), items: clone(S.items), pays: S.pays,
       tx: S.tx.map(t => ({ ...t, env: envs.some(e => e.id === t.env) ? t.env : guessEnv(t.note, S.items, envs) || 'e9' })),
     });
   };
-  function diffOps(base, cur, people = base.people) {
-    const cmp = t => stable(people ? t : { ...t, by: '' });
-    const ops = [], old = new Map(base.tx.map(t => [t.id, t])), now = new Set();
+  function diffOps(base, cur, all) { // all：不管試算表支不支援，全部都比
+    const people = all || base.people, payOk = all || base.payOk;
+    const cmp = t => stable({ ...t, ...(people ? {} : { by: '' }), ...(payOk ? {} : { pay: '' }) });
+    const ops = [], pays = payOk ? cur.pays.filter(p => stable(p) !== stable(base.pays.find(x => x.id === p.id))) : [];
+    if (pays.length) ops.push({ op: 'pays', pays });
+    const old = new Map(base.tx.map(t => [t.id, t])), now = new Set();
     for (const t of cur.tx) { now.add(t.id); if (!old.has(t.id) || cmp(old.get(t.id)) !== cmp(t)) ops.push({ op: 'put', tx: t }); }
     for (const t of base.tx) if (!now.has(t.id)) ops.push({ op: 'del', id: t.id });
     if (stable(base.settings) !== stable(cur.settings)) ops.push({ op: 'settings', settings: cur.settings });
@@ -997,6 +1119,7 @@
       else if (op.op === 'del') st.tx = st.tx.filter(x => x.id !== op.id);
       else if (op.op === 'settings') { if (!st.settings || op.settings.setupAt >= st.settings.setupAt) st.settings = { ...op.settings, envelopes: keepEnvs(op.settings.envelopes, st.settings && st.settings.envelopes) }; }
       else if (op.op === 'months') for (const k of Object.keys(op.months)) { if (!st.months[k] || op.setupAt >= (st.settings ? st.settings.setupAt : 0)) st.months[k] = op.months[k]; }
+      else if (op.op === 'pays') st.pays = EnvelopePay.mergePays(st.pays, op.pays);
       else if (op.op === 'item') st.items[op.name] = op.env;
       else if (op.op === 'unitem') delete st.items[op.name];
     }
@@ -1059,7 +1182,7 @@
     catch { throw new Error('連不上試算表（沒有網路，或網址不對、部署時存取權沒選「所有人」）'); }
     try { j = await res.json(); } catch { throw new Error('試算表回應看不懂（網址要是 Apps Script 部署的 …/exec）'); }
     if (!j.ok) throw new Error(j.error || '同步失敗');
-    return canonState({ ...j.state, people: j.people, envs: j.envs });
+    return canonState({ ...j.state, people: j.people, envs: j.envs, payOk: j.payOk });
   }
   async function syncNow(interactive) {
     if (!syncCfg) return;
@@ -1087,6 +1210,12 @@
         const names = new Map(data.tx.map(t => [t.id, t.by]));
         next.tx.forEach(t => { if (!t.by && names.get(t.id)) t.by = names.get(t.id); });
       }
+      // 支付方式同樣處理
+      if (!S.payOk || !base.payOk) {
+        const kept = new Map(data.tx.map(t => [t.id, t.pay]));
+        next.tx.forEach(t => { if (!t.pay && kept.get(t.id)) t.pay = kept.get(t.id); });
+      }
+      next.pays = EnvelopePay.mergePays(next.pays, data.pays);
       const replaced = joined && nowShape.settings.setupAt > 0 && stable(nowShape.settings) !== stable(S.settings);
       if (joined) setupDirty = false; // 分配頁打到一半的也換成家裡的，免得之後按儲存又蓋掉
       base = S;
@@ -1124,6 +1253,7 @@
       : syncState.ok === false ? `同步失敗：${syncState.msg}` + (n ? `。還有 ${n} 項變更存在這台，連上後會自動補傳。` : '')
       : (syncState.msg || '已連線') + (n ? `，還有 ${n} 項變更待上傳` : '') +
         (syncState.ok && me && !base.people ? '。試算表的程式是舊版，記帳人的名字還不會同步，請照設定說明更新 Apps Script。' : '') +
+        (syncState.ok && !base.payOk ? '。試算表的程式是舊版，支付方式還不會同步，請照設定說明更新 Apps Script。' : '') +
         (syncState.ok && !base.envs && data.envelopes.some(isCustom) ? '。試算表的程式是舊版，還不認得自己新增的信封，請照設定說明更新 Apps Script。' : '');
   }
   let switchTo = null; // 等使用者選「合併」或「換成那一份」的試算表 { url, key }

@@ -34,6 +34,23 @@ for (const [input, want] of cases) {
   const got = V.parse(input, T).map(fmt).join(' ');
   if (got !== want) { fail++; console.log(`FAIL ${input} => ${got}（預期 ${want}）`); }
 }
+// 怎麼付
+const PAYS = [{ id: 'p1', name: '現金', kind: 'cash' }, { id: 'p2', name: 'LINE Pay', kind: 'wallet' }, { id: 'p3', name: 'Google Pay', kind: 'wallet' }, { id: 'p4', name: '轉帳', kind: 'cash' }, { id: 'E', name: '玉山', kind: 'card' }, { id: 'C', name: '國泰 CUBE 卡', kind: 'card' }, { id: 'G', name: '國泰', kind: 'card' }];
+const payCases = [
+  ['晚餐三百刷玉山', '晚餐|300|E'], ['晚餐三百，刷玉山', '晚餐|300|E'], ['刷玉山卡晚餐三百', '晚餐|300|E'], ['晚餐刷玉山信用卡三百', '晚餐|300|E'], ['晚餐，刷玉山，三百', '晚餐|300|E'],
+  ['晚餐三百刷玉山，停車五十現金，咖啡八十', '晚餐|300|E 停車|50|p1 咖啡|80|'],
+  ['晚餐三百刷玉山停車五十現金', '晚餐|300|E 停車|50|p1'], ['現金晚餐三百玉山卡停車五十', '晚餐|300|p1 停車|50|E'],
+  ['早餐五十，咖啡八十，現金', '早餐|50|p1 咖啡|80|p1'], ['早餐五十，咖啡八十，都刷玉山', '早餐|50|E 咖啡|80|E'], ['早餐五十。咖啡八十。玉山', '早餐|50|E 咖啡|80|E'],
+  ['現金，早餐五十，咖啡八十', '早餐|50|p1 咖啡|80|p1'], ['晚餐三百，玉山，停車五十，現金', '晚餐|300|E 停車|50|p1'],
+  ['咖啡 80 用 Line Pay', '咖啡|80|p2'], ['咖啡八十linepay付', '咖啡|80|p2'], ['全聯五百 google pay', '全聯|500|p3'], ['房租一萬八轉帳', '房租|18000|p4'],
+  ['網購九百刷國泰cube卡', '網購|900|C'], ['加油一千二刷國泰', '加油|1200|G'], ['國泰醫院掛號兩百', '國泰醫院掛號|200|'], ['玉山門票一百', '玉山門票|100|'], ['玉山信用卡年費一千', '玉山信用卡年費|1000|'],
+  ['晚餐三百刷卡', '晚餐|300|'], ['昨天晚餐三百刷玉山，加油一千二', '晚餐|300|E 加油|1200|'], ['薪水三萬，晚餐三百，現金', '薪水|30000| 晚餐|300|p1'], ['現金', ''],
+];
+for (const [input, want] of payCases) {
+  const got = V.parse(input, T, PAYS).map(i => `${i.name}|${i.amount ?? ''}|${i.pay}`).join(' ');
+  if (got !== want) { fail++; console.log(`FAIL ${input} => ${got}（預期 ${want}）`); }
+}
+if (V.parse('晚餐三百刷卡', T, PAYS.slice(0, 5))[0].pay !== 'E') { fail++; console.log('FAIL 只有一張卡時「刷卡」就是它'); }
 // 跨年、月底
 for (const [input, today, want] of [['昨天晚餐三百', '2027-01-01', '2026-12-31'], ['31號晚餐三百', '2026-12-18', '2026-10-31'], ['2月29號晚餐三百', '2026-12-18', '2024-02-29']]) {
   const got = V.parse(input, today)[0].date;
@@ -42,5 +59,5 @@ for (const [input, today, want] of [['昨天晚餐三百', '2027-01-01', '2026-1
 for (const [n, want] of Object.entries({ 花椰菜: 'e1', 雞蛋: 'e1', 空心菜: 'e1', '0050': 'e10', '7-11': 'e1', 牙膏: 'e6', 生活費: null, 貓砂: null, 油漆: null })) {
   if (V.extraEnv(n) !== want) { fail++; console.log(`FAIL 歸類 ${n} => ${V.extraEnv(n)}（預期 ${want}）`); }
 }
-console.log(fail ? `${fail} 項失敗` : `VOICE OK（${cases.length} 句）`);
+console.log(fail ? `${fail} 項失敗` : `VOICE OK（${cases.length + payCases.length} 句）`);
 process.exit(fail ? 1 : 0);
