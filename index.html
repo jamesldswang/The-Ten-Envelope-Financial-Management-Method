@@ -72,12 +72,26 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* 長按看圓餅圖：不要跳出選字或系統選單 */
 .env .top, .env .bar, #bMonth { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: pan-y; }
 #bMonth { cursor: pointer; }
-#pie { border: 1px solid var(--line); border-radius: 20px; background: var(--card); color: var(--text); padding: 18px; width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 48px); }
+#pie { border: 1px solid var(--line); border-radius: 20px; background: var(--card); color: var(--text); padding: 18px 14px; width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 48px); }
 #pie::backdrop { background: rgba(0,0,0,.5); }
 #pie h2 { font-size: 16px; margin: 0; color: var(--accent); }
-#pie svg { display: block; width: 100%; max-width: 340px; margin: 8px auto 0; }
-#pie path, #pie circle { stroke: var(--card); stroke-width: 2; }
-#pie svg text { fill: var(--text); font-size: 12px; }
+#pie svg { display: block; width: 100%; max-width: 400px; margin: 8px auto 0; }
+#pie svg text { fill: var(--text); font-size: 14px; }
+#pie svg .pv { fill: #fff; font-weight: 700; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: rgba(0,0,0,.45); stroke-width: 2.5px; stroke-linejoin: round; }
+#pie svg .pv { pointer-events: none; }
+#pie svg .room { opacity: .22; }
+#pie svg .room.dim { opacity: .08; }
+#pie svg .ring, #pie svg .ring0 { fill: none; stroke: var(--danger); stroke-width: 2.5; pointer-events: none; }
+#pie svg .ring0 { stroke: var(--card); stroke-width: 5; }
+#pie svg .use { font-weight: 700; font-size: 13px; }
+#pie svg .use.over { fill: var(--danger); }
+#pie .lead circle, #pie .lead polyline { fill: none; stroke: var(--text); stroke-width: 1; }
+.mrow { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.mrow .row { flex-wrap: nowrap; }
+.mrow .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mrow .bar { height: 6px; margin: 4px 0 2px; }
+.mrow .muted { font-size: 13px; }
+.mrow .over { color: var(--danger); font-weight: 700; }
 #pie [data-k] { cursor: pointer; transition: opacity .15s; }
 #pie .dim { opacity: .3; }
 #pie .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }

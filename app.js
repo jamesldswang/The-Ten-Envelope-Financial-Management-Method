@@ -1,7 +1,7 @@
 // 信封理財 — 十個信封理財法
 (function () {
   'use strict';
-  const VERSION = '0.12.1';
+  const VERSION = '0.13.0';
   const KEY = 'envelope-budget';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -526,25 +526,46 @@
 
   // ---------- 圖表（長按信封名稱：近 6 個月和品項排行；長按月份：圓餅圖） ----------
   let pieOf = null; // 正在看的：{ ym, sel, env }，env 是空的就是整個月；sel 是信封圖裡點選的月份
-  // 每一塊：{ k, name, v, color }；回傳 SVG。太小的不標字，下面的清單都有
+  // 每一塊：{ k, name, icon, bud, v, color }；回傳 SVG。紅圈是預算：塊的寬度是預算佔比，往外的長度是用掉幾成，超出紅圈就是超支
   function pieSvg(parts, label) {
-    const sum = parts.reduce((s, p) => s + p.v, 0), R = 88, at = (a, r) => [170 + r * Math.sin(a), 120 - r * Math.cos(a)].map(n => n.toFixed(2));
-    let a = 0, shapes = '', texts = '';
-    for (const p of parts) {
-      const f = p.v / sum, b = a + f * 2 * Math.PI, fill = `data-k="${p.k}" style="fill:${p.color}"`;
-      shapes += f > 0.9999 ? `<circle cx="170" cy="120" r="${R}" ${fill}/>` : `<path d="M170 120L${at(a, R)}A${R} ${R} 0 ${f > 0.5 ? 1 : 0} 1 ${at(b, R)}Z" ${fill}/>`;
-      if (f >= 0.08 && f <= 0.9999) {
-        const m = (a + b) / 2, [x, y] = at(m, R + 10), sx = Math.sin(m), nm = [...p.name];
-        texts += `<text x="${x}" y="${y}" text-anchor="${sx > 0.25 ? 'start' : sx < -0.25 ? 'end' : 'middle'}" dominant-baseline="middle">${esc(nm.length > 4 ? nm.slice(0, 4).join('') + '…' : p.name)}</text>`;
-      }
+    const sum = parts.reduce((s, p) => s + p.bud, 0), CX = 180, CY = 145, RING = 84, CAP = 1.3; // 超過 130% 就畫到底，數字照寫
+    const at = (a, r) => [CX + r * Math.sin(a), CY - r * Math.cos(a)], xy = (a, r) => at(a, r).map(n => n.toFixed(1)).join(' ');
+    const wedge = (a, b, r) => b - a > 6.2825 ? `M${xy(0, r)}A${r} ${r} 0 1 1 ${xy(Math.PI, r)}A${r} ${r} 0 1 1 ${xy(0, r)}Z` : `M${CX} ${CY}L${xy(a, r)}A${r} ${r} 0 ${b - a > Math.PI ? 1 : 0} 1 ${xy(b, r)}Z`;
+    let a = 0;
+    const ps = parts.map(p => {
+      const b = a + p.bud / sum * 2 * Math.PI, use = Math.max(0, p.v / p.bud), r = +(RING * Math.min(CAP, use)).toFixed(1), m = b - a > 6.2825 ? Math.PI / 4 : (a + b) / 2;
+      const size = Math.min(20, (b - a) * RING * 0.66 / 2.3); // 塊上放得下才寫數字，放不下的寫在引線下面
+      const q = { ...p, a, b, use, r, m, size, inside: size >= 11, txt: pct(Math.max(0, p.v), p.bud) };
       a = b;
-    }
-    return `<svg viewBox="0 0 340 240" role="img" aria-label="${esc(label)}">${shapes}${texts}</svg>`;
+      return q;
+    });
+    const rooms = ps.map(p => `<path class="room" data-k="${p.k}" d="${wedge(p.a, p.b, RING)}" style="fill:${p.color}"/>`).join('');
+    // 短的先畫，長的疊在上面
+    const slices = ps.slice().sort((x, y) => x.r - y.r).map(p => {
+      const d = wedge(p.a, p.b, p.r);
+      return `<g class="slice" data-k="${p.k}" data-use="${p.use.toFixed(3)}" data-r="${p.r}" style="fill:${p.color}" filter="url(#pieSh)">` + (p.r ? `<path d="${d}" transform="translate(0 4)"/><path d="${d}" transform="translate(0 4)" style="fill:#000;opacity:.4"/><path d="${d}"/><path d="${d}" style="fill:url(#pieGr)"/>` : '') + '</g>';
+    }).join('');
+    const nums = ps.filter(p => p.inside).map(p => { const [x, y] = at((p.a + p.b) / 2, p.b - p.a > 6.2825 ? 0 : RING * 0.66); return `<text class="pv" data-k="${p.k}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" style="font-size:${p.size.toFixed(1)}px">${p.txt}</text>`; }).join('');
+    // 引線：左右各一排，太擠就往下（或往上）推開
+    const leads = [1, -1].map(side => {
+      const list = ps.filter(p => (Math.sin(p.m) >= 0 ? 1 : -1) === side).map(p => ({ ...p, y: at(p.m, RING)[1] })).sort((x, y) => x.y - y.y), gap = Math.min(37, 250 / Math.max(1, list.length - 1));
+      list.forEach((p, n) => { p.y = Math.max(p.y, n ? list[n - 1].y + gap : 22); });
+      for (let n = list.length - 1, lim = 272; n >= 0; n--, lim -= gap) list[n].y = Math.min(list[n].y, lim);
+      return list.map(p => {
+        const [x, y] = at(p.m, Math.max(p.r, RING) * 0.9), nm = [...p.name], end = side > 0 ? 358 : 2, anchor = side > 0 ? 'end' : 'start';
+        return `<g class="lead" data-k="${p.k}"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3"/><polyline points="${x.toFixed(1)},${y.toFixed(1)} ${CX + side * 112},${p.y.toFixed(1)} ${end},${p.y.toFixed(1)}"/>` +
+          `<text x="${end}" y="${(p.y - 5).toFixed(1)}" text-anchor="${anchor}">${p.icon} ${esc(nm.length > 4 ? nm.slice(0, 3).join('') + '…' : p.name)}</text>` +
+          (p.inside ? '' : `<text class="use${p.use > 1 ? ' over' : ''}" x="${end}" y="${(p.y + 14).toFixed(1)}" text-anchor="${anchor}">${p.txt}</text>`) + '</g>';
+      }).join('');
+    }).join('');
+    return `<svg viewBox="0 0 360 290" role="img" aria-label="${esc(label)}"><defs>
+      <linearGradient id="pieGr" gradientUnits="userSpaceOnUse" x1="0" y1="40" x2="0" y2="250"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".5" stop-color="#000" stop-opacity=".04"/><stop offset="1" stop-color="#000" stop-opacity=".24"/></linearGradient>
+      <filter id="pieSh" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#000" flood-opacity=".4"/></filter></defs>${rooms}${slices}<circle class="ring0" cx="${CX}" cy="${CY}" r="${RING}"/><circle class="ring" cx="${CX}" cy="${CY}" r="${RING}"/>${nums}${leads}</svg>`;
   }
+  const ICONS = ['🍚', '🚗', '💡', '🏠', '🎬', '👕', '📚', '🏥', '🧾', '🐷'];
+  const envIcon = e => isCustom(e) ? (isSave(e.id) ? '💰' : '✉️') : ICONS[ENV_IDS.indexOf(e.id)];
+
   const pct = (v, sum) => { const n = v / sum * 100; return n > 0 && n < 1 ? '不到 1%' : Math.round(n) + '%'; };
-  function pieTable(parts, sum) {
-    return `<table>${parts.map(p => `<tr data-k="${p.k}"><td><span class="sw" style="background:${p.color}"></span>${esc(p.name)}</td><td class="num">${money(p.v)}</td><td class="num">${pct(p.v, sum)}</td></tr>`).join('')}</table>`;
-  }
   // 單一信封：近 6 個月花費對照預算；點一個月，數字和品項排行就換成那個月
   const shortMoney = n => Math.abs(n) >= 100000 ? '$' + (n / 10000).toFixed(1).replace(/\.0$/, '') + '萬' : money(n);
   function envTrend(ym, sel, e) {
@@ -583,17 +604,27 @@
     const { plan, spent } = monthStats(ym), ids = spendIds();
     const bud = ids.reduce((s, id) => s + (plan.alloc[id] || 0), 0), used = ids.reduce((s, id) => s + spent[id], 0);
     const saved = data.envelopes.reduce((s, e) => s + (isSave(e.id) ? spent[e.id] : 0), 0);
-    // 超過 8 個有花費的信封：最小的幾個合成「其他」，顏色不重複使用
-    const all = ids.map((id, i) => ({ k: id, i, name: envName(id), v: spent[id] })).filter(p => p.v > 0).sort((a, b) => b.v - a.v);
+    // 有預算的信封才畫得出來。超過 8 個：留下超支的和預算大的，其他合成一塊，顏色不重複使用
+    const all = ids.map((id, i) => ({ k: id, i, name: envName(id), bud: plan.alloc[id] || 0, v: spent[id] })).filter(p => p.bud > 0).sort((a, b) => (b.v > b.bud) - (a.v > a.bud) || b.bud - a.bud);
     const own = all.slice(0, all.length > 8 ? 7 : 8), rest = all.slice(own.length), taken = new Set();
     // 每個信封有固定的顏色，被佔用才換下一個
     own.slice().sort((a, b) => a.i - b.i).forEach(p => { let c = p.i % 8; while (taken.has(c)) c = (c + 1) % 8; taken.add(c); p.c = c; p.color = `var(--c${c + 1})`; });
-    const parts = own.slice().sort((a, b) => a.c - b.c); // 照顏色順序排，相鄰的最好分辨
-    if (rest.length) { const o = { k: 'rest', name: `其他（${rest.map(p => p.name).join('、')}）`, v: rest.reduce((s, p) => s + p.v, 0), color: 'var(--muted)' }; parts.push(o); own.push(o); }
-    const sum = own.reduce((s, p) => s + p.v, 0);
-    return { title: `${ymLabel(ym)}花費`, html: `<div class="bsum"><span>預算 <b>${money(bud)}</b></span><span>花費 <b>${money(used)}</b></span><span>${used > bud ? `超支 <b style="color:var(--danger)">${money(used - bud)}</b>` : `剩 <b>${money(bud - used)}</b>`}</span></div>` +
-      (sum ? pieSvg(parts, own.map(p => `${p.name} ${money(p.v)}`).join('、')) + pieTable(own, sum) : '<p class="muted">這個月還沒有花費。</p>') +
-      (saved ? `<p class="muted" style="margin-bottom:0">另外存了 ${money(saved)}，不算花費。</p>` : '') };
+    const parts = own.slice().sort((a, b) => a.c - b.c).map(p => ({ ...p, icon: envIcon(data.envelopes.find(e => e.id === p.k)) })); // 照顏色順序排，相鄰的最好分辨
+    const total = k => rest.reduce((s, p) => s + p[k], 0);
+    if (rest.length) parts.push({ k: 'rest', name: '其他', icon: '⋯', bud: total('bud'), v: total('v'), color: 'var(--muted)' });
+    // 清單：每個信封的花費對照預算（沒花到的也列）；合進「其他」的用灰色
+    const row = e => {
+      const b = plan.alloc[e.id] || 0, sp = spent[e.id], save = isSave(e.id), o = own.find(p => p.k === e.id), r = rest.some(p => p.k === e.id), over = !save && sp > b;
+      const state = save ? (sp < b ? `還差 ${money(b - sp)}` : b ? '達標' : '') : over ? `<span class="money over">超支 ${money(sp - b)}</span>` : b ? (sp === b ? '剛好用完' : `剩 ${money(b - sp)}`) : '沒有預算';
+      return `<div class="mrow"${o || r ? ` data-k="${o ? e.id : 'rest'}"` : ''}><div class="row"><span class="grow">${save ? '' : `<span class="sw" style="background:${o ? o.color : r ? 'var(--muted)' : 'var(--line)'}"></span>`}${esc(e.name)}</span><span class="num"><b>${money(sp)}</b> / ${money(b)}</span></div>
+        <div class="bar ${envState(e.id, b, sp, monthElapsed(ym))}"><i style="width:${b > 0 ? Math.min(100, Math.max(0, sp / b * 100)).toFixed(1) : sp > 0 ? 100 : 0}%"></i></div>
+        <div class="row muted"><span class="grow">${b > 0 ? `${save ? '存了' : '用掉'} ${pct(sp, b)}` : ''}</span><span>${state}</span></div></div>`;
+    };
+    const list = monthEnvs(plan, spent), spends = list.filter(e => !isSave(e.id)).sort((a, b) => spent[b.id] - spent[a.id]), saves = list.filter(e => isSave(e.id));
+    return { title: `${ymLabel(ym)}花費與預算`, html: `<div class="bsum"><span>預算 <b>${money(bud)}</b></span><span>花費 <b>${money(used)}</b></span><span>${used > bud ? `超支 <b style="color:var(--danger)">${money(used - bud)}</b>` : `剩 <b>${money(bud - used)}</b>`}</span></div>` +
+      (parts.length ? pieSvg(parts, parts.map(p => `${p.name} 花 ${money(p.v)}，預算 ${money(p.bud)}`).join('、')) + '<p class="muted mkey" style="text-align:center"><b style="color:var(--danger)">紅圈是預算</b>：沒碰到是還有剩，超出去是超支。<br>% 是用掉幾成，塊越寬表示預算越多。</p>' : '<p class="muted">這個月還沒有分配預算，先到「分配」設定。</p>') +
+      (used ? '' : '<p class="muted">這個月還沒有花費。</p>') +
+      `<h2 style="margin-top:12px">花費 / 預算</h2>${spends.map(row).join('')}<h2 style="margin-top:14px">已存 / 目標 <span class="muted" style="font-weight:normal;font-size:13px">合計 ${money(saved)}，不算花費</span></h2>${saves.map(row).join('')}` };
   }
   function renderPie() {
     if (!pieOf) return;
